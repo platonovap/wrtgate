@@ -1,0 +1,190 @@
+#!/bin/sh
+# Unit tests for common.sh (runs on BusyBox ash / POSIX sh)
+set -u
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+COMMON_SH="$REPO_DIR/packages/wrtgate/files/usr/libexec/wrtgate/common.sh"
+
+TMP_TEST_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_TEST_DIR"' EXIT INT TERM
+
+export WRTGATE_DIR="$TMP_TEST_DIR/etc_wrtgate"
+export WRTGATE_RUN_DIR="$TMP_TEST_DIR/run_wrtgate"
+export WRTGATE_LOG_FILE="$TMP_TEST_DIR/wrtgate.log"
+export WRTGATE_PROC_NET_TCP="$TMP_TEST_DIR/proc_net_tcp"
+export WRTGATE_PROC_NET_TCP6="$TMP_TEST_DIR/proc_net_tcp6"
+export WRTGATE_PROC_UPTIME="$TMP_TEST_DIR/proc_uptime"
+mkdir -p "$WRTGATE_DIR" "$WRTGATE_RUN_DIR"
+
+# Mock uci
+MOCK_BIN="$TMP_TEST_DIR/bin"
+mkdir -p "$MOCK_BIN"
+cat << 'EOF' > "$MOCK_BIN/uci"
+#!/bin/sh
+if [ "$1" = "-q" ] && [ "$2" = "get" ]; then
+    key="${3##*.}"
+    eval "printf '%s' \"\${MOCK_UCI_${key}-}\""
+    exit 0
+fi
+exit 0
+EOF
+chmod +x "$MOCK_BIN/uci"
+PATH="$MOCK_BIN:$PATH"
+
+# shellcheck source=/dev/null
+. "$COMMON_SH"
+
+PASS=0
+FAIL=0
+
+assert_eq() {
+    _name="$1"
+    _exp="$2"
+    _act="$3"
+    if [ "$_exp" = "$_act" ]; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL: %s (expected "%s", got "%s")\n' "$_name" "$_exp" "$_act"
+    fi
+}
+
+assert_ok() {
+    _name="$1"
+    shift
+    if "$@"; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL: %s (expected 0, got non-zero)\n' "$_name"
+    fi
+}
+
+assert_fail() {
+    _name="$1"
+    shift
+    if "$@"; then
+        FAIL=$((FAIL + 1))
+        printf 'FAIL: %s (expected non-zero, got 0)\n' "$_name"
+    else
+        PASS=$((PASS + 1))
+    fi
+}
+
+# 1. Config & validation tests
+export MOCK_UCI_enabled=1
+export MOCK_UCI_vps_host="203.0.113.10"
+export MOCK_UCI_vps_port=22
+export MOCK_UCI_vps_user="root"
+load_config
+assert_ok "validate_config valid ipv4" validate_config
+
+export MOCK_UCI_vps_host="vps.example.com"
+load_config
+assert_ok "validate_config valid hostname" validate_config
+
+export MOCK_UCI_vps_host="2001:db8::1"
+load_config
+assert_ok "validate_config valid ipv6" validate_config
+
+# Injection / invalid tests
+assert_fail "reject semicolon" validate_value vps_host "1.2.3.4;rm -rf /"
+assert_fail "reject backtick" validate_value vps_host 'a`id`'
+assert_fail "reject dollar" validate_value vps_user 'root$(id)'
+assert_fail "reject space" validate_value vps_host "1.2.3.4 5"
+assert_fail "reject port 0" validate_value vps_port "0"
+assert_fail "reject port 65536" validate_value vps_port "65536"
+assert_fail "reject invalid user" validate_value vps_user "Root"
+
+export MOCK_UCI_vps_host="1.2.3.4"
+export MOCK_UCI_remote_luci_port=8088
+export MOCK_UCI_remote_ssh_port=8088
+load_config
+assert_fail "reject equal remote ports" validate_config
+
+export MOCK_UCI_remote_ssh_port=2222
+export MOCK_UCI_backoff_min=400
+export MOCK_UCI_backoff_max=300
+load_config
+assert_fail "reject backoff_min > backoff_max" validate_config
+
+# Reset valid config
+export MOCK_UCI_backoff_min=15
+export MOCK_UCI_backoff_max=300
+load_config
+assert_ok "validate_config restored" validate_config
+
+# 2. Error classification tests
+ERRF="$TMP_TEST_DIR/ssh.err"
+printf 'Permission denied (publickey,password).\n' > "$ERRF"
+assert_eq "classify rc=5" "E_AUTH" "$(classify_error 5 "$ERRF")"
+assert_eq "classify Permission denied" "E_AUTH" "$(classify_error 255 "$ERRF")"
+
+printf '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n' > "$ERRF"
+assert_eq "classify hostkey changed" "E_HOSTKEY" "$(classify_error 255 "$ERRF")"
+
+printf 'Warning: remote port forwarding failed for listen port 8088\n' > "$ERRF"
+assert_eq "classify forward failed" "E_FORWARD" "$(classify_error 255 "$ERRF")"
+
+printf 'ssh: connect to host 1.2.3.4 port 22: Connection refused\n' > "$ERRF"
+assert_eq "classify connection refused" "E_NETWORK" "$(classify_error 255 "$ERRF")"
+
+printf 'some weird error\n' > "$ERRF"
+assert_eq "classify unknown" "E_UNKNOWN" "$(classify_error 1 "$ERRF")"
+
+# 3. /proc/net/tcp listening test (LE 127.0.0.1:1085 -> 0100007F:043D, state 0A)
+cat << 'EOF' > "$WRTGATE_PROC_NET_TCP"
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:043D 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12345
+   1: 0100007F:0050 00000000:0000 06 00000000:00000000 00:00000000 00000000     0        0 12346
+EOF
+: > "$WRTGATE_PROC_NET_TCP6"
+assert_ok "listening 127.0.0.1:1085" listening "127.0.0.1" "1085"
+assert_ok "listening localhost:1085" listening "localhost" "1085"
+assert_fail "not listening 127.0.0.1:80 (state 06)" listening "127.0.0.1" "80"
+assert_fail "not listening 127.0.0.1:9999" listening "127.0.0.1" "9999"
+
+# 4. uptime_s & status read/write
+printf '1234.56 789.01\n' > "$WRTGATE_PROC_UPTIME"
+assert_eq "uptime_s" "1234" "$(uptime_s)"
+
+write_status "connected" "" "1234" "0" "0" "3" "1765000000" "4321"
+read_status
+assert_eq "status state" "connected" "$ST_state"
+assert_eq "status sessions" "3" "$ST_sessions"
+assert_eq "status pid" "4321" "$ST_pid"
+
+# 5. gen_ssh_config
+CFG_host_key_check="off"
+CFG_use_socks="1"
+gen_ssh_config
+assert_ok "ssh_config exists" test -f "$WRTGATE_SSH_CONFIG"
+assert_ok "ssh_config has NumberOfPasswordPrompts 1" grep -q "NumberOfPasswordPrompts 1" "$WRTGATE_SSH_CONFIG"
+assert_ok "ssh_config has ProxyCommand socat" grep -q "ProxyCommand socat - SOCKS5:127.0.0.1:%h:%p,socksport=1085" "$WRTGATE_SSH_CONFIG"
+assert_ok "ssh_config has RemoteForward 8088" grep -q "RemoteForward 0.0.0.0:8088 127.0.0.1:80" "$WRTGATE_SSH_CONFIG"
+
+CFG_host_key_check="tofu"
+CFG_use_socks="0"
+gen_ssh_config
+assert_ok "ssh_config tofu accept-new" grep -q "StrictHostKeyChecking accept-new" "$WRTGATE_SSH_CONFIG"
+assert_fail "ssh_config no_socks omits ProxyCommand" grep -q "ProxyCommand" "$WRTGATE_SSH_CONFIG"
+
+# 6. Log rotation
+CFG_log_max_kb=16
+CFG_log_level="info"
+_WRTGATE_LOG_WRITES=0
+# Pre-fill log > 16KB
+dd if=/dev/zero bs=1024 count=17 2>/dev/null | tr '\0' 'A' > "$WRTGATE_LOG_FILE"
+log_msg INFO "after rotate"
+assert_ok "log rotated to .1" test -f "${WRTGATE_LOG_FILE}.1"
+assert_ok "new log has message" grep -q "after rotate" "$WRTGATE_LOG_FILE"
+
+# 7. i18n
+CFG_lang="ru"
+assert_eq "i18n ru state.connected" "Подключён" "$(t state.connected)"
+CFG_lang="en"
+assert_eq "i18n en state.connected" "Connected" "$(t state.connected)"
+
+printf 'Results: %d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -5,7 +5,7 @@
 | Фаза | Статус | Дата | Примечание |
 |---|---|---|---|
 | P0. Подготовка и проверка фактов | done | 2026-12-06 | Скелет, LICENSE, VERSION, .gitignore, .gitattributes, R1..R13 |
-| P1. Библиотека и конфигурация | todo | — | — |
+| P1. Библиотека и конфигурация | done | 2026-12-06 | `common.sh`, UCI конфиг, `keep.d`, `test_common.sh` (37/37 на BusyBox ash) |
 | P2. Supervisor, init, hotplug, CLI | todo | — | — |
 | P3. rpcd-бэкенд и ACL | todo | — | — |
 | P4. LuCI-интерфейс | todo | — | — |
@@ -49,4 +49,4 @@
 
 ## Следующий шаг
 
-- Фаза P1: библиотека `common.sh`, дефолтный UCI `/etc/config/wrtgate`, `keep.d/wrtgate` и unit-тесты на BusyBox ash.
+- Фаза P2: `supervisor.sh`, `/etc/init.d/wrtgate`, `/etc/hotplug.d/iface/90-wrtgate`, CLI `/usr/bin/wrtgate` и тесты с моками.
