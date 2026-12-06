@@ -77,12 +77,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Cache apt archives for busybox
-        uses: actions/cache@v5
-        with:
-          path: /var/cache/apt/archives
-          key: apt-busybox-${{ runner.os }}
-
       - name: Install BusyBox
         run: |
           if ! command -v busybox >/dev/null 2>&1; then
