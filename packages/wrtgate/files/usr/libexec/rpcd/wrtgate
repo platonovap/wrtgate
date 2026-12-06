@@ -1,0 +1,199 @@
+#!/bin/sh
+# WrtGate rpcd ubus plugin (/usr/libexec/rpcd/wrtgate)
+
+COMMON_SH="${WRTGATE_COMMON_SH:-/usr/libexec/wrtgate/common.sh}"
+JSHN_SH="${WRTGATE_JSHN_SH:-/usr/share/libubox/jshn.sh}"
+WRTGATE_INIT="${WRTGATE_INIT:-/etc/init.d/wrtgate}"
+
+# shellcheck source=/dev/null
+. "$COMMON_SH"
+# shellcheck source=/dev/null
+. "$JSHN_SH"
+
+_signal_hup() {
+	for _p in /proc/[0-9]*; do
+		[ -r "$_p/cmdline" ] || continue
+		_cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)"
+		case "$_cmd" in
+			*"/usr/libexec/wrtgate/supervisor.sh"*)
+				kill -HUP "${_p##*/}" 2>/dev/null || true
+				;;
+		esac
+	done
+}
+
+case "$1" in
+	list)
+		cat << 'EOF'
+{"status":{},"get_log":{"lines":200},"clear_log":{},"set_password":{"password":"string"},"connect":{},"disconnect":{},"restart":{},"reset_hostkey":{},"version":{}}
+EOF
+		;;
+	call)
+		read -r input || true
+		[ -n "$input" ] || input="{}"
+
+		case "$2" in
+			status)
+				load_config
+				read_status || true
+				_now="$(uptime_s)"
+
+				_uptime=0
+				if [ "$ST_state" = "connected" ] && [ "$ST_since" -gt 0 ] 2>/dev/null; then
+					_uptime=$((_now - ST_since))
+					[ "$_uptime" -ge 0 ] || _uptime=0
+				fi
+				_next_retry=0
+				if [ "$ST_state" = "waiting" ] && [ "$ST_retry_at" -gt "$_now" ] 2>/dev/null; then
+					_next_retry=$((ST_retry_at - _now))
+				fi
+
+				_has_pw=0
+				[ -s "$WRTGATE_SECRET_FILE" ] && _has_pw=1
+				_configured=0
+				[ -n "$CFG_vps_host" ] && [ "$_has_pw" -eq 1 ] && _configured=1
+				_luci_url=""
+				_ssh_cmd=""
+				if [ -n "$CFG_vps_host" ]; then
+					_luci_url="http://${CFG_vps_host}:${CFG_remote_luci_port}"
+					_ssh_cmd="ssh -p ${CFG_remote_ssh_port} root@${CFG_vps_host}"
+				fi
+
+				json_init
+				json_add_string "state" "$ST_state"
+				json_add_string "error" "$ST_error"
+				json_add_int "uptime_s" "$_uptime"
+				json_add_int "since_s" "${ST_since:-0}"
+				json_add_int "attempt" "${ST_attempt:-0}"
+				json_add_int "next_retry_in_s" "$_next_retry"
+				json_add_int "sessions" "${ST_sessions:-0}"
+				json_add_int "last_ok_epoch" "${ST_last_ok_epoch:-0}"
+				json_add_string "pid" "${ST_pid:-}"
+				json_add_boolean "enabled" "${CFG_enabled:-0}"
+				json_add_boolean "configured" "$_configured"
+				json_add_boolean "has_password" "$_has_pw"
+				json_add_string "vps_host" "$CFG_vps_host"
+				json_add_int "vps_port" "${CFG_vps_port:-22}"
+				json_add_string "vps_user" "$CFG_vps_user"
+				json_add_object "endpoints"
+				json_add_string "luci" "$_luci_url"
+				json_add_string "ssh" "$_ssh_cmd"
+				json_close_object
+				json_add_string "version" "$WRTGATE_VERSION"
+				json_dump
+				;;
+			get_log)
+				json_init
+				json_load "$input"
+				json_get_var _n lines
+				case "$_n" in
+					''|*[!0-9]*) _n=200 ;;
+				esac
+				[ "$_n" -ge 1 ] 2>/dev/null || _n=1
+				[ "$_n" -le 500 ] 2>/dev/null || _n=500
+
+				_size=0
+				if [ -f "$WRTGATE_LOG_FILE" ]; then
+					_size="$(wc -c < "$WRTGATE_LOG_FILE" 2>/dev/null | tr -d ' ')"
+					[ -n "$_size" ] || _size=0
+				fi
+
+				json_init
+				json_add_array "lines"
+				if [ -r "$WRTGATE_LOG_FILE" ]; then
+					_tmp_lines="/tmp/.wrtgate_rpcd_log.$$"
+					tail -n "$_n" "$WRTGATE_LOG_FILE" > "$_tmp_lines" 2>/dev/null || : > "$_tmp_lines"
+					while IFS= read -r _line; do
+						json_add_string "" "$_line"
+					done < "$_tmp_lines"
+					rm -f "$_tmp_lines"
+				fi
+				json_close_array
+				json_add_int "size" "$_size"
+				json_dump
+				;;
+			clear_log)
+				: > "$WRTGATE_LOG_FILE" 2>/dev/null || true
+				json_init
+				json_add_boolean "ok" 1
+				json_dump
+				;;
+			set_password)
+				json_init
+				json_load "$input"
+				json_get_var _pw password
+				if [ -n "${_pw-}" ]; then
+					_nl="$(printf '\n\r')"
+					case "$_pw" in
+						*["$_nl"]*)
+							json_init
+							json_add_boolean "ok" 0
+							json_add_string "error" "invalid characters in password"
+							json_dump
+							exit 0
+							;;
+					esac
+					(
+						umask 077
+						mkdir -p -m 700 "$WRTGATE_DIR"
+						_tmp="${WRTGATE_SECRET_FILE}.tmp.$$"
+						printf '%s\n' "$_pw" > "$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WRTGATE_SECRET_FILE"
+					)
+					_signal_hup
+				fi
+				json_init
+				json_add_boolean "ok" 1
+				json_dump
+				;;
+			connect)
+				uci set "${WRTGATE_UCI_PKG}.main.enabled=1"
+				uci commit "$WRTGATE_UCI_PKG"
+				if [ -x "$WRTGATE_INIT" ]; then
+					"$WRTGATE_INIT" start >/dev/null 2>&1 || true
+					"$WRTGATE_INIT" reload >/dev/null 2>&1 || true
+				fi
+				_signal_hup
+				json_init
+				json_add_boolean "ok" 1
+				json_dump
+				;;
+			disconnect)
+				uci set "${WRTGATE_UCI_PKG}.main.enabled=0"
+				uci commit "$WRTGATE_UCI_PKG"
+				if [ -x "$WRTGATE_INIT" ]; then
+					"$WRTGATE_INIT" stop >/dev/null 2>&1 || true
+				fi
+				json_init
+				json_add_boolean "ok" 1
+				json_dump
+				;;
+			restart)
+				if [ -x "$WRTGATE_INIT" ]; then
+					"$WRTGATE_INIT" restart >/dev/null 2>&1 || true
+				fi
+				json_init
+				json_add_boolean "ok" 1
+				json_dump
+				;;
+			reset_hostkey)
+				rm -f "$WRTGATE_KNOWN_HOSTS"
+				_signal_hup
+				json_init
+				json_add_boolean "ok" 1
+				json_dump
+				;;
+			version)
+				json_init
+				json_add_string "version" "$WRTGATE_VERSION"
+				json_dump
+				;;
+			*)
+				json_init
+				json_add_boolean "ok" 0
+				json_add_string "error" "unknown method"
+				json_dump
+				exit 1
+				;;
+		esac
+		;;
+esac

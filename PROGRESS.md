@@ -7,7 +7,7 @@
 | P0. Подготовка и проверка фактов | done | 2026-12-06 | Скелет, LICENSE, VERSION, .gitignore, .gitattributes, R1..R13 |
 | P1. Библиотека и конфигурация | done | 2026-12-06 | `common.sh`, UCI конфиг, `keep.d`, `test_common.sh` (37/37 на BusyBox ash) |
 | P2. Supervisor, init, hotplug, CLI | done | 2026-12-06 | `supervisor.sh`, `init.d/wrtgate`, `90-wrtgate`, CLI `wrtgate`, `test_supervisor.sh` (8/8 на POSIX sh) |
-| P3. rpcd-бэкенд и ACL | todo | — | — |
+| P3. rpcd-бэкенд и ACL | done | 2026-12-06 | `/usr/libexec/rpcd/wrtgate`, ACL JSON, `test_rpcd.sh` (15/15) |
 | P4. LuCI-интерфейс | todo | — | — |
 | P5. Пакетирование | todo | — | — |
 | P6. Установщик `install.sh` | todo | — | — |
@@ -49,4 +49,4 @@
 
 ## Следующий шаг
 
-- Фаза P3: rpcd-бэкенд `/usr/libexec/rpcd/wrtgate`, ACL `/usr/share/rpcd/acl.d/luci-app-wrtgate.json` и unit-тесты JSON-ответов.
+- Фаза P4: LuCI-интерфейс (`menu.d`, `i18n.js`, `main.js`), `scripts/check-i18n.sh` и проверка синтаксиса JS.

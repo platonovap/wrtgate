@@ -1,0 +1,32 @@
+{
+  "luci-app-wrtgate": {
+    "description": "WrtGate reverse SSH tunnel",
+    "read": {
+      "ubus": {
+        "wrtgate": [
+          "status",
+          "get_log",
+          "version"
+        ]
+      },
+      "uci": [
+        "wrtgate"
+      ]
+    },
+    "write": {
+      "ubus": {
+        "wrtgate": [
+          "connect",
+          "disconnect",
+          "restart",
+          "set_password",
+          "clear_log",
+          "reset_hostkey"
+        ]
+      },
+      "uci": [
+        "wrtgate"
+      ]
+    }
+  }
+}
