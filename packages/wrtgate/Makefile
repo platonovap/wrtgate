@@ -25,6 +25,13 @@ define Package/wrtgate/conffiles
 /etc/config/wrtgate
 endef
 
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Configure
+endef
+
 define Build/Compile
 endef
 

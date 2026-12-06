@@ -48,6 +48,7 @@ jobs:
           NO_REFRESH_CHECK: 1
           NO_SHFMT_CHECK: 1
           BUILD_LOG: 0
+          V: s
 
       - name: Collect built packages
         run: |
