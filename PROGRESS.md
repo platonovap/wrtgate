@@ -12,7 +12,7 @@
 | P5. Пакетирование | done | 2026-12-06 | Makefile'ы `wrtgate` и `luci-app-wrtgate`, `set-version.sh`, `build-bundles.sh` (SDK-сборка — в CI) |
 | P6. Установщик `install.sh` | done | 2026-12-06 | `install.sh` (opkg/apk, mirror/proxy/local, миграция `tunnel.*`, uninstall --purge), `test_install.sh` (13/13) |
 | P7. Скрипт VPS `setup-vps.sh` | done | 2026-12-06 | `vps/setup-vps.sh` (Bash 4+, интерактив, `--remote`, `--status`, `--uninstall`, `--dry-run`), проверен `bash -n` и `--dry-run` |
-| P8. CI/CD | todo | — | — |
+| P8. CI/CD | done | 2026-12-06 | `.github/workflows/build.yml`, `ci.yml`, `release.yml` (24.10 ipk + 25.12 apk, без checksums) |
 | P9. Документация | todo | — | — |
 | P10. Интеграция и приёмка | todo | — | — |
 
@@ -49,4 +49,4 @@
 
 ## Следующий шаг
 
-- Фаза P8: GitHub Actions CI/CD (`.github/workflows/build.yml`, `ci.yml`, `release.yml`).
+- Фаза P9: документация `README.md`, `README.ru.md` и `docs/en|ru/{INSTALL,USAGE,VPS-SETUP,TROUBLESHOOTING,ARCHITECTURE,DEVELOPMENT}.md`.

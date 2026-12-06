@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (X.Y.Z)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        type: boolean
+        default: false
+      notes:
+        description: 'Additional release notes'
+        required: false
+        type: string
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+
+  publish:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download ipk artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: wrtgate-ipk
+          path: artifacts/ipk
+
+      - name: Download apk artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: wrtgate-apk
+          path: artifacts/apk
+
+      - name: Build release bundles (no checksums)
+        run: |
+          sh scripts/build-bundles.sh artifacts/ipk artifacts/apk dist
+          cp -f install.sh dist/install.sh
+          cp -f vps/setup-vps.sh dist/setup-vps.sh
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FLAGS=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            FLAGS="$FLAGS --prerelease"
+          fi
+          if [ -n "${{ inputs.notes }}" ]; then
+            gh release create "${{ needs.resolve.outputs.tag }}" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "WrtGate ${{ needs.resolve.outputs.tag }}" \
+              --notes "${{ inputs.notes }}" $FLAGS
+          else
+            gh release create "${{ needs.resolve.outputs.tag }}" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "WrtGate ${{ needs.resolve.outputs.tag }}" \
+              --generate-notes $FLAGS
+          fi

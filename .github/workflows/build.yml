@@ -1,0 +1,51 @@
+name: Build OpenWrt Packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build:
+    name: Build (${{ matrix.branch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - branch: '24.10'
+            arch: 'x86_64-openwrt-24.10'
+            ext: 'ipk'
+          - branch: '25.12'
+            arch: 'x86_64-openwrt-25.12'
+            ext: 'apk'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply version if provided
+        if: inputs.version != ''
+        run: sh scripts/set-version.sh "${{ inputs.version }}"
+
+      - name: Build via OpenWrt SDK
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ matrix.arch }}
+          FEED_DIR: packages
+          PACKAGES: wrtgate luci-app-wrtgate
+
+      - name: Collect built packages
+        run: |
+          mkdir -p out
+          find bin -type f \( -name "wrtgate*.${{ matrix.ext }}" -o -name "luci-app-wrtgate*.${{ matrix.ext }}" \) -exec cp -v {} out/ \;
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wrtgate-${{ matrix.ext }}
+          path: out/*.${{ matrix.ext }}
+          retention-days: 14

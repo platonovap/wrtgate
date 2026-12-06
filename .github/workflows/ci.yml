@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint & i18n
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck (POSIX sh)
+        run: |
+          shellcheck -s sh -e SC1090,SC1091,SC2034 \
+            install.sh \
+            scripts/set-version.sh \
+            scripts/build-bundles.sh \
+            scripts/check-i18n.sh \
+            packages/wrtgate/files/usr/libexec/wrtgate/common.sh \
+            packages/wrtgate/files/usr/libexec/wrtgate/supervisor.sh \
+            packages/wrtgate/files/usr/libexec/rpcd/wrtgate \
+            packages/wrtgate/files/usr/bin/wrtgate \
+            packages/wrtgate/files/etc/hotplug.d/iface/90-wrtgate
+
+      - name: ShellCheck (Bash)
+        run: shellcheck -s bash -e SC1091 vps/setup-vps.sh
+
+      - name: Check LuCI JS syntax
+        run: |
+          node --check packages/luci-app-wrtgate/htdocs/luci-static/resources/wrtgate/i18n.js
+          node --check packages/luci-app-wrtgate/htdocs/luci-static/resources/view/wrtgate/main.js
+
+      - name: Check JSON files
+        run: |
+          jq empty packages/luci-app-wrtgate/root/usr/share/luci/menu.d/luci-app-wrtgate.json
+          jq empty packages/luci-app-wrtgate/root/usr/share/rpcd/acl.d/luci-app-wrtgate.json
+
+      - name: Check i18n key parity
+        run: sh scripts/check-i18n.sh
+
+  unit:
+    name: Unit Tests (BusyBox ash)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install BusyBox
+        run: sudo apt-get update && sudo apt-get install -y busybox
+
+      - name: Run unit & mock tests
+        run: |
+          busybox sh tests/test_common.sh
+          busybox sh tests/test_supervisor.sh
+          busybox sh tests/test_rpcd.sh
+          busybox sh tests/test_install.sh
+
+  build:
+    needs: [lint, unit]
+    uses: ./.github/workflows/build.yml
