@@ -14,6 +14,28 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+          if echo "$CHANGED" | grep -qvE '^(docs/|README|CHANGELOG\.md|LICENSE|\.gitignore)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Lint & i18n
     runs-on: ubuntu-latest
@@ -55,8 +77,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Cache apt archives for busybox
+        uses: actions/cache@v5
+        with:
+          path: /var/cache/apt/archives
+          key: apt-busybox-${{ runner.os }}
+
       - name: Install BusyBox
-        run: sudo apt-get update && sudo apt-get install -y busybox
+        run: |
+          if ! command -v busybox >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends busybox
+          fi
 
       - name: Run unit & mock tests
         run: |
@@ -66,5 +98,6 @@ jobs:
           busybox sh tests/test_install.sh
 
   build:
-    needs: [lint, unit]
+    needs: [changes, lint, unit]
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/build.yml

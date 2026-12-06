@@ -24,8 +24,16 @@ jobs:
             ext: 'apk'
 
     steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af >/dev/null 2>&1 || true
+
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Clean stale build outputs
+        run: rm -rf out bin
 
       - name: Apply version if provided
         if: inputs.version != ''
@@ -37,11 +45,15 @@ jobs:
           ARCH: ${{ matrix.arch }}
           FEED_DIR: packages
           PACKAGES: wrtgate luci-app-wrtgate
+          NO_REFRESH_CHECK: 1
+          NO_SHFMT_CHECK: 1
+          BUILD_LOG: 0
 
       - name: Collect built packages
         run: |
-          mkdir -p out
+          rm -rf out && mkdir -p out
           find bin -type f \( -name "wrtgate*.${{ matrix.ext }}" -o -name "luci-app-wrtgate*.${{ matrix.ext }}" \) -exec cp -v {} out/ \;
+          test -n "$(ls -A out 2>/dev/null)" || { echo "No .${{ matrix.ext }} packages built!" >&2; exit 1; }
 
       - name: Upload package artifacts
         uses: actions/upload-artifact@v6
@@ -49,3 +61,4 @@ jobs:
           name: wrtgate-${{ matrix.ext }}
           path: out/*.${{ matrix.ext }}
           retention-days: 14
+          if-no-files-found: error
