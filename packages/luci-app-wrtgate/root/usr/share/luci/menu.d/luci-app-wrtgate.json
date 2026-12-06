@@ -1,0 +1,15 @@
+{
+  "admin/services/wrtgate": {
+    "title": "WrtGate",
+    "order": 90,
+    "action": {
+      "type": "view",
+      "path": "wrtgate/main"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-wrtgate"
+      ]
+    }
+  }
+}
