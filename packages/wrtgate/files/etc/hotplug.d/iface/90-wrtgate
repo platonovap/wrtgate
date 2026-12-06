@@ -1,0 +1,15 @@
+#!/bin/sh
+# WrtGate hotplug handler for interface up events
+
+[ "$ACTION" = "ifup" ] || exit 0
+[ "$INTERFACE" != "loopback" ] || exit 0
+
+for _p in /proc/[0-9]*; do
+	[ -r "$_p/cmdline" ] || continue
+	_cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)"
+	case "$_cmd" in
+		*"/usr/libexec/wrtgate/supervisor.sh"*)
+			kill -USR1 "${_p##*/}" 2>/dev/null || true
+			;;
+	esac
+done

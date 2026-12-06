@@ -1,8 +1,8 @@
 # Build artifacts & SDK
-bin/
-build_dir/
-staging_dir/
-tmp/
+/bin/
+/build_dir/
+/staging_dir/
+/tmp/
 *.ipk
 *.apk
 *.tar.gz
@@ -22,3 +22,5 @@ Thumbs.db
 *~
 .vscode/
 .idea/
+task.md
+ssh.sh

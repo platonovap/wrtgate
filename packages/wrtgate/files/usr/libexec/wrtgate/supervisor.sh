@@ -1,0 +1,312 @@
+#!/bin/sh
+# WrtGate tunnel supervisor (runs under procd)
+
+umask 077
+
+COMMON_SH="${WRTGATE_COMMON_SH:-/usr/libexec/wrtgate/common.sh}"
+# shellcheck source=/dev/null
+. "$COMMON_SH"
+
+WRTGATE_STABLE_WAIT="${WRTGATE_STABLE_WAIT:-5}"
+WRTGATE_PROXY_POLL="${WRTGATE_PROXY_POLL:-10}"
+
+RELOAD=0
+RETRY_NOW=0
+STOP_REQ=0
+_SLEEP_PID=""
+_SSH_PID=""
+_LAST_START_TS=0
+_LAST_USR1_TS=0
+
+_attempt=0
+_sessions=0
+_last_ok=0
+_cur_state=""
+
+_kill_sleep() {
+	if [ -n "$_SLEEP_PID" ]; then
+		kill "$_SLEEP_PID" 2>/dev/null || true
+		_SLEEP_PID=""
+	fi
+}
+
+_on_term() {
+	STOP_REQ=1
+	_kill_sleep
+	if [ -n "$_SSH_PID" ]; then
+		kill "$_SSH_PID" 2>/dev/null || true
+	fi
+	kill_orphans
+	rm -f "$WRTGATE_CONNECTED_MARKER" "$WRTGATE_SSH_ERR"
+	write_status "stopped" "" "$(uptime_s)" "0" "0" "$_sessions" "$_last_ok" ""
+	log_msg INFO "Supervisor stopped"
+	exit 0
+}
+
+_on_hup() {
+	RELOAD=1
+	_kill_sleep
+}
+
+_on_usr1() {
+	_now="$(uptime_s)"
+	_min="${CFG_backoff_min:-15}"
+	if [ $((_now - _LAST_USR1_TS)) -ge "$_min" ]; then
+		_LAST_USR1_TS="$_now"
+		RETRY_NOW=1
+		_kill_sleep
+	fi
+}
+
+trap '_on_term' TERM INT
+trap '_on_hup' HUP
+trap '_on_usr1' USR1
+
+isleep() {
+	_sec="$1"
+	[ "$_sec" -gt 0 ] || return 0
+	sleep "$_sec" </dev/null >/dev/null 2>&1 &
+	_SLEEP_PID=$!
+	wait "$_SLEEP_PID" 2>/dev/null || true
+	_SLEEP_PID=""
+}
+
+isleep_forever() {
+	while [ "$STOP_REQ" -eq 0 ] && [ "$RELOAD" -eq 0 ] && [ "$RETRY_NOW" -eq 0 ]; do
+		isleep 86400
+	done
+}
+
+_set_state() {
+	_new_st="$1"
+	_err="$2"
+	_att="$3"
+	_rat="$4"
+	_pid="$5"
+	_since="$(uptime_s)"
+	_cur_state="$_new_st"
+	write_status "$_new_st" "$_err" "$_since" "$_att" "$_rat" "$_sessions" "$_last_ok" "$_pid"
+}
+
+_enforce_min_interval() {
+	if [ "$_LAST_START_TS" -gt 0 ]; then
+		_now="$(uptime_s)"
+		_elapsed=$((_now - _LAST_START_TS))
+		_min="${CFG_backoff_min:-15}"
+		if [ "$_elapsed" -lt "$_min" ]; then
+			_wait_s=$((_min - _elapsed))
+			log_msg DEBUG "Rate-limiting next attempt by ${_wait_s}s"
+			isleep "$_wait_s"
+		fi
+	fi
+}
+
+_calc_backoff() {
+	_att="$1"
+	_bmin="${CFG_backoff_min:-15}"
+	_bmax="${CFG_backoff_max:-300}"
+	_delay="$_bmin"
+	_i=1
+	while [ "$_i" -lt "$_att" ]; do
+		_delay=$((_delay * 2))
+		if [ "$_delay" -ge "$_bmax" ]; then
+			_delay="$_bmax"
+			break
+		fi
+		_i=$((_i + 1))
+	done
+	# Add 0..10% jitter using /proc/uptime fractional digits or PID
+	_jmax=$((_delay / 10))
+	if [ "$_jmax" -gt 0 ]; then
+		_seed="$(awk '{print $1}' "$WRTGATE_PROC_UPTIME" 2>/dev/null | tr -d '.')"
+		[ -n "$_seed" ] || _seed="$$"
+		_seed="${_seed##*[![:digit:]]}"
+		[ -n "$_seed" ] || _seed=1
+		_jit=$((_seed % (_jmax + 1)))
+		_delay=$((_delay + _jit))
+	fi
+	printf '%s' "$_delay"
+}
+
+mkdir -p -m 700 "$WRTGATE_DIR" "$WRTGATE_RUN_DIR"
+log_msg INFO "Supervisor started (version $WRTGATE_VERSION)"
+
+while [ "$STOP_REQ" -eq 0 ]; do
+	RELOAD=0
+	RETRY_NOW=0
+	load_config
+
+	if ! validate_config; then
+		log_msg ERROR "Configuration error: $_WRTGATE_LAST_ERR"
+		_set_state "unconfigured" "E_CONFIG" "0" "0" ""
+		isleep_forever
+		continue
+	fi
+
+	if [ "$CFG_enabled" != "1" ]; then
+		if [ "$_cur_state" != "stopped" ]; then
+			log_msg INFO "Service disabled (enabled=0)"
+		fi
+		_attempt=0
+		_set_state "stopped" "" "0" "0" ""
+		isleep_forever
+		continue
+	fi
+
+	if [ -z "$CFG_vps_host" ] || [ ! -s "$WRTGATE_SECRET_FILE" ]; then
+		if [ "$_cur_state" != "unconfigured" ]; then
+			log_msg WARN "Missing vps_host or password secret"
+		fi
+		_set_state "unconfigured" "" "0" "0" ""
+		isleep_forever
+		continue
+	fi
+
+	if [ "$CFG_use_socks" = "1" ]; then
+		if ! listening "$CFG_socks_host" "$CFG_socks_port"; then
+			if [ "$_cur_state" != "proxy_unavailable" ]; then
+				log_msg WARN "Local SOCKS5 proxy ${CFG_socks_host}:${CFG_socks_port} unavailable"
+				_set_state "proxy_unavailable" "E_NOPROXY" "$_attempt" "0" ""
+			fi
+			isleep "$WRTGATE_PROXY_POLL"
+			continue
+		fi
+	else
+		if ! has_default_route; then
+			if [ "$_cur_state" != "waiting" ]; then
+				log_msg WARN "No default route available"
+				_set_state "waiting" "E_NETWORK" "$_attempt" "$(($(uptime_s) + WRTGATE_PROXY_POLL))" ""
+			fi
+			isleep "$WRTGATE_PROXY_POLL"
+			continue
+		fi
+	fi
+
+	_enforce_min_interval
+	[ "$STOP_REQ" -eq 0 ] || break
+	if [ "$RELOAD" -eq 1 ]; then
+		_attempt=0
+		continue
+	fi
+
+	gen_ssh_config
+	rm -f "$WRTGATE_CONNECTED_MARKER" "$WRTGATE_SSH_ERR"
+	_t0="$(uptime_s)"
+	_LAST_START_TS="$_t0"
+	_set_state "connecting" "" "$_attempt" "0" ""
+	log_msg INFO "Connecting to ${CFG_vps_user}@${CFG_vps_host}:${CFG_vps_port} (attempt $((_attempt + 1)))"
+
+	sshpass -f "$WRTGATE_SECRET_FILE" ssh -F "$WRTGATE_SSH_CONFIG" -N -T wrtgate-target 2>"$WRTGATE_SSH_ERR" &
+	_SSH_PID=$!
+	write_status "connecting" "" "$_t0" "$_attempt" "0" "$_sessions" "$_last_ok" "$_SSH_PID"
+
+	# Connection confirmation phase
+	_max_wait=$((CFG_connect_timeout + WRTGATE_STABLE_WAIT))
+	_elapsed=0
+	_marker_ok_for=0
+	_connected=0
+	while [ "$_elapsed" -lt "$_max_wait" ]; do
+		if [ "$STOP_REQ" -eq 1 ] || [ "$RELOAD" -eq 1 ]; then
+			break
+		fi
+		if ! kill -0 "$_SSH_PID" 2>/dev/null; then
+			break
+		fi
+		if [ -f "$WRTGATE_CONNECTED_MARKER" ]; then
+			_marker_ok_for=$((_marker_ok_for + 1))
+			if [ "$_marker_ok_for" -ge "$WRTGATE_STABLE_WAIT" ]; then
+				_connected=1
+				break
+			fi
+		fi
+		sleep 1
+		_elapsed=$((_elapsed + 1))
+	done
+
+	if [ "$STOP_REQ" -eq 1 ]; then
+		kill "$_SSH_PID" 2>/dev/null || true
+		wait "$_SSH_PID" 2>/dev/null || true
+		break
+	fi
+
+	if [ "$RELOAD" -eq 1 ]; then
+		kill "$_SSH_PID" 2>/dev/null || true
+		wait "$_SSH_PID" 2>/dev/null || true
+		kill_orphans
+		_attempt=0
+		continue
+	fi
+
+	if [ "$_connected" -eq 1 ] && kill -0 "$_SSH_PID" 2>/dev/null; then
+		_attempt=0
+		_sessions=$((_sessions + 1))
+		_last_ok="$(date '+%s' 2>/dev/null || printf '0')"
+		_set_state "connected" "" "0" "0" "$_SSH_PID"
+		log_msg INFO "Connected (session #${_sessions})"
+		wait "$_SSH_PID" 2>/dev/null
+		_rc=$?
+	else
+		if kill -0 "$_SSH_PID" 2>/dev/null; then
+			# Timed out during connecting
+			kill "$_SSH_PID" 2>/dev/null || true
+		fi
+		wait "$_SSH_PID" 2>/dev/null
+		_rc=$?
+	fi
+
+	_SSH_PID=""
+	_dur=$(($(uptime_s) - _t0))
+
+	if [ "$STOP_REQ" -eq 1 ]; then
+		break
+	fi
+	if [ "$RELOAD" -eq 1 ]; then
+		kill_orphans
+		rm -f "$WRTGATE_CONNECTED_MARKER"
+		_attempt=0
+		continue
+	fi
+
+	_code="$(classify_error "$_rc" "$WRTGATE_SSH_ERR")"
+	_first_err=""
+	if [ -r "$WRTGATE_SSH_ERR" ]; then
+		_first_err="$(head -n 1 "$WRTGATE_SSH_ERR" 2>/dev/null | tr -d '\r')"
+	fi
+	if [ -n "$_first_err" ]; then
+		log_msg ERROR "Disconnected (rc=$_rc, code=$_code, dur=${_dur}s): $_first_err"
+	else
+		log_msg ERROR "Disconnected (rc=$_rc, code=$_code, dur=${_dur}s)"
+	fi
+
+	kill_orphans
+	rm -f "$WRTGATE_CONNECTED_MARKER"
+
+	case "$_code" in
+		E_AUTH)
+			_set_state "auth_failed" "E_AUTH" "$_attempt" "0" ""
+			log_msg ERROR "Authentication failed; stopping retries until configuration changes"
+			isleep_forever
+			_attempt=0
+			;;
+		E_HOSTKEY)
+			_set_state "hostkey_changed" "E_HOSTKEY" "$_attempt" "0" ""
+			log_msg ERROR "Host key changed; stopping retries until host key reset"
+			isleep_forever
+			_attempt=0
+			;;
+		*)
+			if [ "$_dur" -ge "$CFG_stable_after" ]; then
+				_attempt=0
+			fi
+			_attempt=$((_attempt + 1))
+			_delay="$(_calc_backoff "$_attempt")"
+			_retry_at=$(($(uptime_s) + _delay))
+			_set_state "waiting" "$_code" "$_attempt" "$_retry_at" ""
+			log_msg INFO "Retrying in ${_delay}s (attempt #${_attempt})"
+			isleep "$_delay"
+			if [ "$RELOAD" -eq 1 ] || [ "$RETRY_NOW" -eq 1 ]; then
+				_attempt=0
+			fi
+			;;
+	esac
+done

@@ -1,0 +1,302 @@
+#!/bin/sh
+# WrtGate CLI
+
+COMMON_SH="${WRTGATE_COMMON_SH:-/usr/libexec/wrtgate/common.sh}"
+# shellcheck source=/dev/null
+. "$COMMON_SH"
+
+WRTGATE_INIT="${WRTGATE_INIT:-/etc/init.d/wrtgate}"
+
+_signal_hup() {
+	for _p in /proc/[0-9]*; do
+		[ -r "$_p/cmdline" ] || continue
+		_cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)"
+		case "$_cmd" in
+			*"/usr/libexec/wrtgate/supervisor.sh"*)
+				kill -HUP "${_p##*/}" 2>/dev/null || true
+				;;
+		esac
+	done
+}
+
+_fmt_duration() {
+	_s="$1"
+	[ "$_s" -ge 0 ] 2>/dev/null || _s=0
+	_d=$((_s / 86400))
+	_rem=$((_s % 86400))
+	_h=$((_rem / 3600))
+	_m=$(((_rem % 3600) / 60))
+	_sec=$((_rem % 60))
+	if [ "$_d" -gt 0 ]; then
+		printf '%dd %02d:%02d:%02d' "$_d" "$_h" "$_m" "$_sec"
+	else
+		printf '%02d:%02d:%02d' "$_h" "$_m" "$_sec"
+	fi
+}
+
+_json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+cmd_status() {
+	_json=0
+	[ "${1-}" = "--json" ] && _json=1
+
+	load_config
+	read_status || true
+	_now="$(uptime_s)"
+
+	_uptime=0
+	if [ "$ST_state" = "connected" ] && [ "$ST_since" -gt 0 ] 2>/dev/null; then
+		_uptime=$((_now - ST_since))
+		[ "$_uptime" -ge 0 ] || _uptime=0
+	fi
+	_next_retry=0
+	if [ "$ST_state" = "waiting" ] && [ "$ST_retry_at" -gt "$_now" ] 2>/dev/null; then
+		_next_retry=$((ST_retry_at - _now))
+	fi
+
+	_has_pw="false"
+	[ -s "$WRTGATE_SECRET_FILE" ] && _has_pw="true"
+	_configured="false"
+	[ -n "$CFG_vps_host" ] && [ "$_has_pw" = "true" ] && _configured="true"
+	_luci_url=""
+	_ssh_cmd=""
+	if [ -n "$CFG_vps_host" ]; then
+		_luci_url="http://${CFG_vps_host}:${CFG_remote_luci_port}"
+		_ssh_cmd="ssh -p ${CFG_remote_ssh_port} root@${CFG_vps_host}"
+	fi
+
+	if [ "$_json" -eq 1 ]; then
+		printf '{"state":"%s","error":"%s","uptime_s":%s,"since_s":%s,"attempt":%s,"next_retry_in_s":%s,"sessions":%s,"last_ok_epoch":%s,"pid":"%s","enabled":%s,"configured":%s,"has_password":%s,"vps_host":"%s","vps_port":%s,"vps_user":"%s","endpoints":{"luci":"%s","ssh":"%s"},"version":"%s"}\n' \
+			"$(_json_escape "$ST_state")" \
+			"$(_json_escape "$ST_error")" \
+			"$_uptime" \
+			"${ST_since:-0}" \
+			"${ST_attempt:-0}" \
+			"$_next_retry" \
+			"${ST_sessions:-0}" \
+			"${ST_last_ok_epoch:-0}" \
+			"$(_json_escape "$ST_pid")" \
+			"${CFG_enabled:-0}" \
+			"$_configured" \
+			"$_has_pw" \
+			"$(_json_escape "$CFG_vps_host")" \
+			"${CFG_vps_port:-22}" \
+			"$(_json_escape "$CFG_vps_user")" \
+			"$(_json_escape "$_luci_url")" \
+			"$(_json_escape "$_ssh_cmd")" \
+			"$(_json_escape "$WRTGATE_VERSION")"
+		return 0
+	fi
+
+	printf '%s (v%s)\n' "$(t cli.status_title)" "$WRTGATE_VERSION"
+	printf '  %-20s: %s (%s)\n' "$(t cli.state)" "$(t "state.$ST_state")" "$ST_state"
+	if [ -n "$ST_error" ]; then
+		printf '  %-20s: %s (%s)\n' "$(t cli.error)" "$(t "err.$ST_error")" "$ST_error"
+	fi
+	if [ "$ST_state" = "connected" ]; then
+		printf '  %-20s: %s\n' "$(t cli.uptime)" "$(_fmt_duration "$_uptime")"
+	fi
+	if [ "${ST_attempt:-0}" -gt 0 ]; then
+		printf '  %-20s: %s\n' "$(t cli.attempt)" "$ST_attempt"
+	fi
+	if [ "$_next_retry" -gt 0 ]; then
+		printf '  %-20s: %ss\n' "$(t cli.next_retry)" "$_next_retry"
+	fi
+	printf '  %-20s: %s\n' "$(t cli.sessions)" "${ST_sessions:-0}"
+	if [ -n "$_luci_url" ]; then
+		printf '  %-20s: %s | %s\n' "$(t cli.endpoints)" "$_luci_url" "$_ssh_cmd"
+	fi
+}
+
+cmd_start() {
+	load_config
+	uci set "${WRTGATE_UCI_PKG}.main.enabled=1"
+	uci commit "$WRTGATE_UCI_PKG"
+	if [ -x "$WRTGATE_INIT" ]; then
+		"$WRTGATE_INIT" start
+		"$WRTGATE_INIT" reload 2>/dev/null || true
+	fi
+	_signal_hup
+	printf '%s\n' "$(t cli.started)"
+}
+
+cmd_stop() {
+	load_config
+	uci set "${WRTGATE_UCI_PKG}.main.enabled=0"
+	uci commit "$WRTGATE_UCI_PKG"
+	if [ -x "$WRTGATE_INIT" ]; then
+		"$WRTGATE_INIT" stop
+	fi
+	printf '%s\n' "$(t cli.stopped)"
+}
+
+cmd_restart() {
+	load_config
+	if [ -x "$WRTGATE_INIT" ]; then
+		"$WRTGATE_INIT" restart
+	fi
+	printf '%s\n' "$(t cli.restarted)"
+}
+
+cmd_log() {
+	load_config
+	_lines=50
+	_follow=0
+	_clear=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			-n)
+				shift
+				[ $# -gt 0 ] || { printf 'Missing argument for -n\n' >&2; return 1; }
+				_lines="$1"
+				;;
+			-f) _follow=1 ;;
+			--clear) _clear=1 ;;
+			*) printf 'Unknown option: %s\n' "$1" >&2; return 1 ;;
+		esac
+		shift
+	done
+
+	if [ "$_clear" -eq 1 ]; then
+		: > "$WRTGATE_LOG_FILE" 2>/dev/null || true
+		printf '%s\n' "$(t cli.log_cleared)"
+		return 0
+	fi
+	[ -f "$WRTGATE_LOG_FILE" ] || return 0
+	if [ "$_follow" -eq 1 ]; then
+		tail -n "$_lines" -f "$WRTGATE_LOG_FILE"
+	else
+		tail -n "$_lines" "$WRTGATE_LOG_FILE"
+	fi
+}
+
+cmd_config() {
+	load_config
+	_pw_state="$(t cli.unset)"
+	[ -s "$WRTGATE_SECRET_FILE" ] && _pw_state="$(t cli.set)"
+	printf 'enabled=%s\n' "$CFG_enabled"
+	printf 'vps_host=%s\n' "$CFG_vps_host"
+	printf 'vps_port=%s\n' "$CFG_vps_port"
+	printf 'vps_user=%s\n' "$CFG_vps_user"
+	printf 'password=<%s>\n' "$_pw_state"
+	printf 'use_socks=%s\n' "$CFG_use_socks"
+	printf 'socks_host=%s\n' "$CFG_socks_host"
+	printf 'socks_port=%s\n' "$CFG_socks_port"
+	printf 'remote_luci_port=%s\n' "$CFG_remote_luci_port"
+	printf 'remote_ssh_port=%s\n' "$CFG_remote_ssh_port"
+	printf 'local_luci_port=%s\n' "$CFG_local_luci_port"
+	printf 'local_ssh_port=%s\n' "$CFG_local_ssh_port"
+	printf 'remote_bind=%s\n' "$CFG_remote_bind"
+	printf 'host_key_check=%s\n' "$CFG_host_key_check"
+	printf 'keepalive_interval=%s\n' "$CFG_keepalive_interval"
+	printf 'keepalive_count=%s\n' "$CFG_keepalive_count"
+	printf 'connect_timeout=%s\n' "$CFG_connect_timeout"
+	printf 'backoff_min=%s\n' "$CFG_backoff_min"
+	printf 'backoff_max=%s\n' "$CFG_backoff_max"
+	printf 'stable_after=%s\n' "$CFG_stable_after"
+	printf 'log_max_kb=%s\n' "$CFG_log_max_kb"
+	printf 'log_level=%s\n' "$CFG_log_level"
+	printf 'log_syslog=%s\n' "$CFG_log_syslog"
+	printf 'lang=%s\n' "$CFG_lang"
+}
+
+cmd_set() {
+	[ $# -eq 2 ] || { printf 'Usage: wrtgate set <key> <value>\n' >&2; return 1; }
+	load_config
+	_key="$1"
+	_val="$2"
+	if ! validate_value "$_key" "$_val"; then
+		printf 'Error: %s\n' "$_WRTGATE_LAST_ERR" >&2
+		return 1
+	fi
+	uci set "${WRTGATE_UCI_PKG}.main.${_key}=${_val}"
+	uci commit "$WRTGATE_UCI_PKG"
+	_signal_hup
+	printf '%s\n' "$(t cli.saved)"
+}
+
+cmd_passwd() {
+	load_config
+	_p1=""
+	_p2=""
+	if [ -t 0 ]; then
+		printf '%s' "$(t cli.password_prompt)"
+		stty -echo 2>/dev/null || true
+		IFS= read -r _p1
+		stty echo 2>/dev/null || true
+		printf '\n'
+		printf '%s' "$(t cli.password_confirm)"
+		stty -echo 2>/dev/null || true
+		IFS= read -r _p2
+		stty echo 2>/dev/null || true
+		printf '\n'
+		if [ "$_p1" != "$_p2" ]; then
+			printf '%s\n' "$(t cli.password_mismatch)" >&2
+			return 1
+		fi
+	else
+		IFS= read -r _p1
+	fi
+	if [ -z "$_p1" ]; then
+		printf '%s\n' "$(t cli.password_empty)" >&2
+		return 1
+	fi
+	(
+		umask 077
+		mkdir -p -m 700 "$WRTGATE_DIR"
+		_tmp="${WRTGATE_SECRET_FILE}.tmp.$$"
+		printf '%s\n' "$_p1" > "$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WRTGATE_SECRET_FILE"
+	)
+	_signal_hup
+	printf '%s\n' "$(t cli.password_saved)"
+}
+
+cmd_reset_hostkey() {
+	load_config
+	rm -f "$WRTGATE_KNOWN_HOSTS"
+	_signal_hup
+	printf '%s\n' "$(t cli.hostkey_reset)"
+}
+
+cmd_help() {
+	cat << 'EOF'
+Usage: wrtgate <command> [options]
+
+Commands:
+  status [--json]        Show tunnel status
+  start                  Enable and start service
+  stop                   Disable and stop service
+  restart                Restart service
+  log [-n N] [-f]        Show or follow log
+  log --clear            Clear log file
+  config                 Show configuration (password hidden)
+  set <key> <value>      Validate and update UCI option
+  passwd                 Set VPS password (writes /etc/wrtgate/secret)
+  reset-hostkey          Clear saved VPS host key (TOFU)
+  version                Show version
+  help                   Show this help
+EOF
+}
+
+_cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+case "$_cmd" in
+	status)        cmd_status "$@" ;;
+	start)         cmd_start "$@" ;;
+	stop)          cmd_stop "$@" ;;
+	restart)       cmd_restart "$@" ;;
+	log)           cmd_log "$@" ;;
+	config)        cmd_config "$@" ;;
+	set)           cmd_set "$@" ;;
+	passwd)        cmd_passwd "$@" ;;
+	reset-hostkey) cmd_reset_hostkey "$@" ;;
+	version)       printf '%s\n' "$WRTGATE_VERSION" ;;
+	help|-h|--help) cmd_help ;;
+	*)
+		printf 'Unknown command: %s\n' "$_cmd" >&2
+		cmd_help >&2
+		exit 1
+		;;
+esac

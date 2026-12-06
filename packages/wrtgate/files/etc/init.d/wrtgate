@@ -1,0 +1,56 @@
+#!/bin/sh /etc/rc.common
+# WrtGate procd init script
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/libexec/wrtgate/supervisor.sh
+COMMON_SH=/usr/libexec/wrtgate/common.sh
+
+start_service() {
+	# shellcheck source=/dev/null
+	. "$COMMON_SH"
+	load_config
+
+	if [ "$CFG_enabled" != "1" ]; then
+		write_status "stopped" "" "$(uptime_s)" "0" "0" "0" "0" ""
+		return 0
+	fi
+
+	procd_open_instance
+	procd_set_param command "$PROG"
+	procd_set_param respawn 3600 10 0
+	procd_set_param nice 10
+	procd_set_param stdout 0
+	procd_set_param stderr 0
+	procd_close_instance
+}
+
+reload_service() {
+	# shellcheck source=/dev/null
+	. "$COMMON_SH"
+	load_config
+
+	if [ "$CFG_enabled" != "1" ]; then
+		stop
+		write_status "stopped" "" "$(uptime_s)" "0" "0" "0" "0" ""
+		return 0
+	fi
+
+	if ! procd_send_signal wrtgate '*' HUP 2>/dev/null; then
+		start
+	fi
+}
+
+stop_service() {
+	# shellcheck source=/dev/null
+	. "$COMMON_SH"
+	kill_orphans
+	rm -f "$WRTGATE_CONNECTED_MARKER" "$WRTGATE_SSH_ERR"
+	write_status "stopped" "" "$(uptime_s)" "0" "0" "0" "0" ""
+}
+
+service_triggers() {
+	procd_add_reload_trigger "wrtgate"
+}
