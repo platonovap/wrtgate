@@ -13,7 +13,7 @@
 | P6. Установщик `install.sh` | done | 2026-12-06 | `install.sh` (opkg/apk, mirror/proxy/local, миграция `tunnel.*`, uninstall --purge), `test_install.sh` (13/13) |
 | P7. Скрипт VPS `setup-vps.sh` | done | 2026-12-06 | `vps/setup-vps.sh` (Bash 4+, интерактив, `--remote`, `--status`, `--uninstall`, `--dry-run`), проверен `bash -n` и `--dry-run` |
 | P8. CI/CD | done | 2026-12-06 | `.github/workflows/build.yml`, `ci.yml`, `release.yml` (24.10 ipk + 25.12 apk, без checksums) |
-| P9. Документация | todo | — | — |
+| P9. Документация | done | 2026-12-06 | `README.md`, `README.ru.md`, `docs/en/*`, `docs/ru/*` (6 документов на каждом языке + ручной чек-лист) |
 | P10. Интеграция и приёмка | todo | — | — |
 
 ## Принятые решения / отклонения от task.md
@@ -49,4 +49,4 @@
 
 ## Следующий шаг
 
-- Фаза P9: документация `README.md`, `README.ru.md` и `docs/en|ru/{INSTALL,USAGE,VPS-SETUP,TROUBLESHOOTING,ARCHITECTURE,DEVELOPMENT}.md`.
+- Фаза P10: интеграция и приёмка (прогон всех тестов и проверок, обновление `CHANGELOG.md`, `VERSION=1.0.0`, финальный отчёт по разделу 15).
