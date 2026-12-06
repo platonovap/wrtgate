@@ -9,7 +9,7 @@
 | P2. Supervisor, init, hotplug, CLI | done | 2026-12-06 | `supervisor.sh`, `init.d/wrtgate`, `90-wrtgate`, CLI `wrtgate`, `test_supervisor.sh` (8/8 на POSIX sh) |
 | P3. rpcd-бэкенд и ACL | done | 2026-12-06 | `/usr/libexec/rpcd/wrtgate`, ACL JSON, `test_rpcd.sh` (15/15) |
 | P4. LuCI-интерфейс | done | 2026-12-06 | `menu.d`, `i18n.js` (102 ключа), `main.js`, `check-i18n.sh`, `node --check` ок |
-| P5. Пакетирование | todo | — | — |
+| P5. Пакетирование | done | 2026-12-06 | Makefile'ы `wrtgate` и `luci-app-wrtgate`, `set-version.sh`, `build-bundles.sh` (SDK-сборка — в CI) |
 | P6. Установщик `install.sh` | todo | — | — |
 | P7. Скрипт VPS `setup-vps.sh` | todo | — | — |
 | P8. CI/CD | todo | — | — |
@@ -49,4 +49,4 @@
 
 ## Следующий шаг
 
-- Фаза P5: OpenWrt Makefile (`wrtgate` и `luci-app-wrtgate`), `scripts/set-version.sh`, `scripts/build-bundles.sh`.
+- Фаза P6: установщик `install.sh` (install/upgrade/uninstall/status, mirror/proxy/local, миграция с `ssh.sh`, i18n) и тесты на моках.

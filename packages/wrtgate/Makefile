@@ -1,0 +1,76 @@
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=wrtgate
+PKG_VERSION:=0.1.0
+PKG_RELEASE:=1
+PKG_LICENSE:=MIT
+PKGARCH:=all
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/wrtgate
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=Reverse SSH tunnel manager with auto-reconnect
+  DEPENDS:=+openssh-client +sshpass +socat +jshn +rpcd
+endef
+
+define Package/wrtgate/description
+  WrtGate manages a persistent reverse SSH tunnel from an OpenWrt router
+  to a VPS (optionally via local SOCKS5 proxy), with exponential backoff,
+  fail2ban-safe auth failure handling, procd integration, and CLI.
+endef
+
+define Package/wrtgate/conffiles
+/etc/config/wrtgate
+endef
+
+define Build/Compile
+endef
+
+define Package/wrtgate/install
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./files/etc/config/wrtgate $(1)/etc/config/wrtgate
+
+	$(INSTALL_DIR) $(1)/etc/wrtgate
+	chmod 0700 $(1)/etc/wrtgate
+
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/wrtgate $(1)/etc/init.d/wrtgate
+
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
+	$(INSTALL_DATA) ./files/etc/hotplug.d/iface/90-wrtgate $(1)/etc/hotplug.d/iface/90-wrtgate
+
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/wrtgate $(1)/lib/upgrade/keep.d/wrtgate
+
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) ./files/usr/bin/wrtgate $(1)/usr/bin/wrtgate
+
+	$(INSTALL_DIR) $(1)/usr/libexec/wrtgate
+	$(INSTALL_DATA) ./files/usr/libexec/wrtgate/common.sh $(1)/usr/libexec/wrtgate/common.sh
+	$(INSTALL_BIN) ./files/usr/libexec/wrtgate/supervisor.sh $(1)/usr/libexec/wrtgate/supervisor.sh
+
+	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
+	$(INSTALL_BIN) ./files/usr/libexec/rpcd/wrtgate $(1)/usr/libexec/rpcd/wrtgate
+endef
+
+define Package/wrtgate/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/wrtgate enable >/dev/null 2>&1 || true
+	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+}
+exit 0
+endef
+
+define Package/wrtgate/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || {
+	/etc/init.d/wrtgate stop >/dev/null 2>&1 || true
+	/etc/init.d/wrtgate disable >/dev/null 2>&1 || true
+}
+exit 0
+endef
+
+$(eval $(call BuildPackage,wrtgate))
