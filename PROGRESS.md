@@ -10,7 +10,7 @@
 | P3. rpcd-бэкенд и ACL | done | 2026-12-06 | `/usr/libexec/rpcd/wrtgate`, ACL JSON, `test_rpcd.sh` (15/15) |
 | P4. LuCI-интерфейс | done | 2026-12-06 | `menu.d`, `i18n.js` (102 ключа), `main.js`, `check-i18n.sh`, `node --check` ок |
 | P5. Пакетирование | done | 2026-12-06 | Makefile'ы `wrtgate` и `luci-app-wrtgate`, `set-version.sh`, `build-bundles.sh` (SDK-сборка — в CI) |
-| P6. Установщик `install.sh` | todo | — | — |
+| P6. Установщик `install.sh` | done | 2026-12-06 | `install.sh` (opkg/apk, mirror/proxy/local, миграция `tunnel.*`, uninstall --purge), `test_install.sh` (13/13) |
 | P7. Скрипт VPS `setup-vps.sh` | todo | — | — |
 | P8. CI/CD | todo | — | — |
 | P9. Документация | todo | — | — |
@@ -49,4 +49,4 @@
 
 ## Следующий шаг
 
-- Фаза P6: установщик `install.sh` (install/upgrade/uninstall/status, mirror/proxy/local, миграция с `ssh.sh`, i18n) и тесты на моках.
+- Фаза P7: скрипт настройки VPS `vps/setup-vps.sh` (Bash 4+, Debian/Ubuntu/RHEL, интерактив, `--remote`, `--status`, `--uninstall`, `--dry-run`).

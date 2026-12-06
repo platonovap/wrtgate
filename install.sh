@@ -1,0 +1,466 @@
+#!/bin/sh
+# WrtGate installer / upgrader / uninstaller for OpenWrt (24.x opkg & 25.x apk)
+# POSIX sh / BusyBox ash compatible
+set -u
+
+REPO="${REPO:-platonovap/wrtgate}"
+WRTGATE_VERSION="${WRTGATE_VERSION:-latest}"
+GITHUB_MIRROR="${GITHUB_MIRROR:-}"
+PROXY="${PROXY:-${https_proxy:-${HTTPS_PROXY:-}}}"
+LOCAL_BUNDLE=""
+ACTION="install"
+OPT_LANG=""
+NO_MIGRATE=0
+NO_START=0
+OPT_YES=0
+OPT_FORCE=0
+OPT_PURGE=0
+OPT_REMOVE_DEPS=0
+
+# Testability overrides
+ROOT_PREFIX="${WRTGATE_ROOT_PREFIX:-}"
+OPENWRT_RELEASE="${WRTGATE_OPENWRT_RELEASE:-${ROOT_PREFIX}/etc/openwrt_release}"
+ETC_WRTGATE="${ROOT_PREFIX}/etc/wrtgate"
+ETC_CONFIG="${ROOT_PREFIX}/etc/config/wrtgate"
+INIT_SCRIPT="${ROOT_PREFIX}/etc/init.d/wrtgate"
+RC_LOCAL="${ROOT_PREFIX}/etc/rc.local"
+TUNNEL_CONF="${ROOT_PREFIX}/root/tunnel.conf"
+TUNNEL_SH="${ROOT_PREFIX}/root/tunnel.sh"
+TUNNEL_PID="${ROOT_PREFIX}/var/run/tunnel.pid"
+LOG_FILE="${ROOT_PREFIX}/var/log/wrtgate.log"
+
+DEPS_LIST="openssh-client sshpass socat jshn rpcd luci-base"
+
+# Parse arguments
+while [ $# -gt 0 ]; do
+	case "$1" in
+		install|upgrade|uninstall|status)
+			ACTION="$1"
+			;;
+		--version)
+			shift; [ $# -gt 0 ] || { printf 'Missing --version value\n' >&2; exit 1; }
+			WRTGATE_VERSION="$1"
+			;;
+		--mirror)
+			shift; [ $# -gt 0 ] || { printf 'Missing --mirror value\n' >&2; exit 1; }
+			GITHUB_MIRROR="$1"
+			;;
+		--proxy)
+			shift; [ $# -gt 0 ] || { printf 'Missing --proxy value\n' >&2; exit 1; }
+			PROXY="$1"
+			;;
+		--local)
+			shift; [ $# -gt 0 ] || { printf 'Missing --local value\n' >&2; exit 1; }
+			LOCAL_BUNDLE="$1"
+			;;
+		--lang)
+			shift; [ $# -gt 0 ] || { printf 'Missing --lang value\n' >&2; exit 1; }
+			OPT_LANG="$1"
+			;;
+		--no-migrate) NO_MIGRATE=1 ;;
+		--no-start)   NO_START=1 ;;
+		--yes|-y)     OPT_YES=1 ;;
+		--force)      OPT_FORCE=1 ;;
+		--purge)      OPT_PURGE=1 ;;
+		--remove-deps) OPT_REMOVE_DEPS=1 ;;
+		-h|--help)
+			cat << 'EOF'
+Usage: sh install.sh [install|upgrade|uninstall|status] [options]
+  --version <vX.Y.Z|latest>   Release version (default: latest)
+  --mirror <url>              GitHub mirror URL (env: GITHUB_MIRROR)
+  --proxy <url>               HTTP/SOCKS proxy (env: PROXY)
+  --local <file.tar.gz>       Offline install from local bundle
+  --lang en|ru                Installer language (default: from $LANG)
+  --no-migrate                Skip migration from /root/tunnel.*
+  --no-start                  Do not start service after install
+  --yes, -y                   Skip confirmation prompts
+  --force                     Bypass OpenWrt version check
+  --purge                     (uninstall) Remove config, secret, known_hosts, logs
+  --remove-deps               (uninstall) Remove dependencies installed by WrtGate
+EOF
+			exit 0
+			;;
+		*)
+			printf 'Unknown option: %s\n' "$1" >&2
+			exit 1
+			;;
+	esac
+	shift
+done
+
+if [ -z "$OPT_LANG" ]; then
+	case "${LANG:-}" in
+		ru*|RU*) OPT_LANG="ru" ;;
+		*)       OPT_LANG="en" ;;
+	esac
+fi
+
+msg() {
+	_k="$1"
+	shift
+	if [ "$OPT_LANG" = "ru" ]; then
+		case "$_k" in
+			err_root)       printf 'Ошибка: запустите скрипт от имени root.\n' >&2 ;;
+			err_openwrt)    printf 'Ошибка: система не похожа на OpenWrt (%s не найден).\n' "$OPENWRT_RELEASE" >&2 ;;
+			err_ver)        printf 'Ошибка: требуется OpenWrt 24.x или новее (обнаружена %s). Используйте --force для обхода.\n' "$1" >&2 ;;
+			warn_space)     printf 'Предупреждение: мало свободного места на /overlay (%s КБ, рекомендуется >= 2048 КБ).\n' "$1" >&2 ;;
+			err_pkgmgr)     printf 'Ошибка: не найден менеджер пакетов apk или opkg.\n' >&2 ;;
+			step_idx)       printf '[1/5] Обновление индексов пакетов (%s)...\n' "$1" ;;
+			err_idx)        printf 'Ошибка: не удалось обновить индексы пакетов. Если GitHub/feeds заблокированы, укажите --proxy.\n' >&2 ;;
+			step_dl)        printf '[2/5] Загрузка бандла %s...\n' "$1" ;;
+			err_dl)         printf 'Ошибка: не удалось скачать бандл. Попробуйте --mirror, --proxy или --local.\n' >&2 ;;
+			step_inst)      printf '[3/5] Установка пакетов WrtGate...\n' ;;
+			step_mig)       printf '[4/5] Проверка миграции со старого tunnel.sh...\n' ;;
+			migrated)       printf 'Миграция из /root/tunnel.* выполнена (старые файлы переименованы в *.migrated).\n' ;;
+			step_fin)       printf '[5/5] Финализация и очистка кеша LuCI...\n' ;;
+			done_inst)      printf '\nГотово! Откройте LuCI: http://%s/cgi-bin/luci/admin/services/wrtgate\nCLI: wrtgate status | wrtgate help\n' "$1" ;;
+			confirm_uninst) printf 'Удалить WrtGate? [y/N]: ' ;;
+			aborted)        printf 'Отменено.\n' ;;
+			done_uninst)    printf 'WrtGate удалён.\n' ;;
+			*)              printf '%s\n' "$_k" ;;
+		esac
+	else
+		case "$_k" in
+			err_root)       printf 'Error: please run as root.\n' >&2 ;;
+			err_openwrt)    printf 'Error: OpenWrt not detected (%s missing).\n' "$OPENWRT_RELEASE" >&2 ;;
+			err_ver)        printf 'Error: OpenWrt 24.x or newer required (detected %s). Use --force to override.\n' "$1" >&2 ;;
+			warn_space)     printf 'Warning: low free space on /overlay (%s KB, >= 2048 KB recommended).\n' "$1" >&2 ;;
+			err_pkgmgr)     printf 'Error: neither apk nor opkg found.\n' >&2 ;;
+			step_idx)       printf '[1/5] Updating package indexes (%s)...\n' "$1" ;;
+			err_idx)        printf 'Error: failed to update package indexes. Try --proxy if feeds are unreachable.\n' >&2 ;;
+			step_dl)        printf '[2/5] Downloading bundle %s...\n' "$1" ;;
+			err_dl)         printf 'Error: failed to download bundle. Try --mirror, --proxy, or --local.\n' >&2 ;;
+			step_inst)      printf '[3/5] Installing WrtGate packages...\n' ;;
+			step_mig)       printf '[4/5] Checking migration from legacy tunnel.sh...\n' ;;
+			migrated)       printf 'Migrated settings from /root/tunnel.* (old files renamed to *.migrated).\n' ;;
+			step_fin)       printf '[5/5] Finalizing and clearing LuCI cache...\n' ;;
+			done_inst)      printf '\nDone! Open LuCI: http://%s/cgi-bin/luci/admin/services/wrtgate\nCLI: wrtgate status | wrtgate help\n' "$1" ;;
+			confirm_uninst) printf 'Uninstall WrtGate? [y/N]: ' ;;
+			aborted)        printf 'Aborted.\n' ;;
+			done_uninst)    printf 'WrtGate uninstalled.\n' ;;
+			*)              printf '%s\n' "$_k" ;;
+		esac
+	fi
+}
+
+detect_pkgmgr() {
+	if command -v apk >/dev/null 2>&1; then
+		printf 'apk'
+	elif command -v opkg >/dev/null 2>&1; then
+		printf 'opkg'
+	else
+		return 1
+	fi
+}
+
+is_pkg_installed() {
+	_pm="$1"
+	_pkg="$2"
+	if [ "$_pm" = "apk" ]; then
+		apk info -e "$_pkg" >/dev/null 2>&1
+	else
+		opkg status "$_pkg" 2>/dev/null | grep -q "Status:.*installed"
+	fi
+}
+
+check_env() {
+	if [ "${WRTGATE_SKIP_ROOT_CHECK:-0}" != "1" ] && [ "$(id -u)" -ne 0 ]; then
+		msg err_root
+		exit 1
+	fi
+	if [ ! -r "$OPENWRT_RELEASE" ]; then
+		if [ "$OPT_FORCE" -eq 0 ]; then
+			msg err_openwrt
+			exit 1
+		fi
+		DISTRIB_RELEASE="24.10.0"
+		DISTRIB_ARCH="unknown"
+	else
+		DISTRIB_RELEASE="$(sed -n "s/^DISTRIB_RELEASE=['\"]*\([^'\"]*\)['\"]*/\1/p" "$OPENWRT_RELEASE" | head -n 1)"
+		DISTRIB_ARCH="$(sed -n "s/^DISTRIB_ARCH=['\"]*\([^'\"]*\)['\"]*/\1/p" "$OPENWRT_RELEASE" | head -n 1)"
+	fi
+
+	_major="${DISTRIB_RELEASE%%.*}"
+	case "$_major" in
+		''|*[!0-9]*) _major=0 ;;
+	esac
+	if [ "$_major" -lt 24 ] && [ "$OPT_FORCE" -eq 0 ]; then
+		msg err_ver "$DISTRIB_RELEASE"
+		exit 1
+	fi
+
+	if [ -d /overlay ]; then
+		_avail_kb="$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')"
+		case "$_avail_kb" in
+			''|*[!0-9]*) ;;
+			*)
+				if [ "$_avail_kb" -lt 2048 ]; then
+					msg warn_space "$_avail_kb"
+				fi
+				;;
+		esac
+	fi
+}
+
+download_file() {
+	_url="$1"
+	_out="$2"
+	_try=0
+	while [ "$_try" -lt 3 ]; do
+		_try=$((_try + 1))
+		if command -v uclient-fetch >/dev/null 2>&1; then
+			if [ -n "$PROXY" ]; then
+				https_proxy="$PROXY" http_proxy="$PROXY" uclient-fetch -q -T 15 -O "$_out" "$_url" && return 0
+			else
+				uclient-fetch -q -T 15 -O "$_out" "$_url" && return 0
+			fi
+		elif command -v wget >/dev/null 2>&1; then
+			if [ -n "$PROXY" ]; then
+				https_proxy="$PROXY" http_proxy="$PROXY" wget -q -T 15 -O "$_out" "$_url" && return 0
+			else
+				wget -q -T 15 -O "$_out" "$_url" && return 0
+			fi
+		elif command -v curl >/dev/null 2>&1; then
+			if [ -n "$PROXY" ]; then
+				curl -fsSL --connect-timeout 15 -x "$PROXY" -o "$_out" "$_url" && return 0
+			else
+				curl -fsSL --connect-timeout 15 -o "$_out" "$_url" && return 0
+			fi
+		else
+			return 1
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+build_download_url() {
+	_base="$1"
+	_asset="$2"
+	_base="${_base%/}"
+	if [ "$WRTGATE_VERSION" = "latest" ]; then
+		printf '%s/%s/releases/latest/download/%s' "$_base" "$REPO" "$_asset"
+	else
+		_tag="$WRTGATE_VERSION"
+		case "$_tag" in
+			v*) ;;
+			*) _tag="v$_tag" ;;
+		esac
+		printf '%s/%s/releases/download/%s/%s' "$_base" "$REPO" "$_tag" "$_asset"
+	fi
+}
+
+migrate_legacy() {
+	[ "$NO_MIGRATE" -eq 0 ] || return 0
+	[ -f "$TUNNEL_CONF" ] || [ -f "$TUNNEL_SH" ] || return 0
+
+	msg step_mig
+
+	if [ -f "$TUNNEL_PID" ]; then
+		_opid="$(cat "$TUNNEL_PID" 2>/dev/null || true)"
+		[ -n "$_opid" ] && kill -9 "$_opid" 2>/dev/null || true
+		rm -f "$TUNNEL_PID"
+	fi
+	for _p in /proc/[0-9]*; do
+		[ -r "$_p/cmdline" ] || continue
+		_cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)"
+		case "$_cmd" in
+			*"tunnel.sh"*|*"127.0.0.1:80"*)
+				kill -9 "${_p##*/}" 2>/dev/null || true
+				;;
+		esac
+	done
+
+	if [ -f "$RC_LOCAL" ]; then
+		sed -i '/tunnel\.sh/d' "$RC_LOCAL" 2>/dev/null || true
+	fi
+
+	if [ -f "$TUNNEL_CONF" ]; then
+		VPS_IP=""; VPS_PORT=""; VPS_USER=""; VPS_PASS=""
+		LOCAL_SOCKS_PORT=""; REMOTE_LUCI_PORT=""; REMOTE_SSH_PORT=""
+		# Parse key='val' safely without executing arbitrary commands
+		while IFS='=' read -r _k _v; do
+			_v="${_v#\'}"
+			_v="${_v%\'}"
+			_v="${_v#\"}"
+			_v="${_v%\"}"
+			case "$_k" in
+				VPS_IP)           VPS_IP="$_v" ;;
+				VPS_PORT)         VPS_PORT="$_v" ;;
+				VPS_USER)         VPS_USER="$_v" ;;
+				VPS_PASS)         VPS_PASS="$_v" ;;
+				LOCAL_SOCKS_PORT) LOCAL_SOCKS_PORT="$_v" ;;
+				REMOTE_LUCI_PORT) REMOTE_LUCI_PORT="$_v" ;;
+				REMOTE_SSH_PORT)  REMOTE_SSH_PORT="$_v" ;;
+			esac
+		done < "$TUNNEL_CONF"
+
+		[ -n "$VPS_IP" ]           && uci set "wrtgate.main.vps_host=$VPS_IP"
+		[ -n "$VPS_PORT" ]         && uci set "wrtgate.main.vps_port=$VPS_PORT"
+		[ -n "$VPS_USER" ]         && uci set "wrtgate.main.vps_user=$VPS_USER"
+		[ -n "$LOCAL_SOCKS_PORT" ] && uci set "wrtgate.main.socks_port=$LOCAL_SOCKS_PORT"
+		[ -n "$REMOTE_LUCI_PORT" ] && uci set "wrtgate.main.remote_luci_port=$REMOTE_LUCI_PORT"
+		[ -n "$REMOTE_SSH_PORT" ]  && uci set "wrtgate.main.remote_ssh_port=$REMOTE_SSH_PORT"
+		uci set "wrtgate.main.enabled=1"
+		uci commit wrtgate
+
+		if [ -n "$VPS_PASS" ]; then
+			(
+				umask 077
+				mkdir -p -m 700 "$ETC_WRTGATE"
+				printf '%s\n' "$VPS_PASS" > "$ETC_WRTGATE/secret"
+				chmod 600 "$ETC_WRTGATE/secret"
+			)
+		fi
+		mv -f "$TUNNEL_CONF" "${TUNNEL_CONF}.migrated"
+	fi
+
+	[ -f "$TUNNEL_SH" ] && mv -f "$TUNNEL_SH" "${TUNNEL_SH}.migrated"
+	msg migrated
+}
+
+do_install() {
+	check_env
+	_pm="$(detect_pkgmgr)" || { msg err_pkgmgr; exit 1; }
+	_fmt="ipk"
+	[ "$_pm" = "apk" ] && _fmt="apk"
+	_asset="wrtgate-bundle-${_fmt}.tar.gz"
+
+	# Record missing deps before installation
+	_missing_deps=""
+	for _d in $DEPS_LIST; do
+		if ! is_pkg_installed "$_pm" "$_d"; then
+			_missing_deps="$_missing_deps $_d"
+		fi
+	done
+
+	if [ -z "$LOCAL_BUNDLE" ]; then
+		msg step_idx "$_pm"
+		if [ "$_pm" = "apk" ]; then
+			apk update || { msg err_idx; exit 1; }
+		else
+			opkg update || { msg err_idx; exit 1; }
+		fi
+	fi
+
+	_workdir="/tmp/wrtgate-install.$$"
+	mkdir -p "$_workdir"
+	trap 'rm -rf "$_workdir"' EXIT INT TERM
+
+	_bundle_path="$_workdir/$_asset"
+	if [ -n "$LOCAL_BUNDLE" ]; then
+		[ -f "$LOCAL_BUNDLE" ] || { printf 'File not found: %s\n' "$LOCAL_BUNDLE" >&2; exit 1; }
+		cp -f "$LOCAL_BUNDLE" "$_bundle_path"
+	else
+		msg step_dl "$_asset"
+		_dl_ok=0
+		if [ -n "$GITHUB_MIRROR" ]; then
+			_url="$(build_download_url "$GITHUB_MIRROR" "$_asset")"
+			download_file "$_url" "$_bundle_path" && _dl_ok=1
+		fi
+		if [ "$_dl_ok" -eq 0 ]; then
+			_url="$(build_download_url "https://github.com" "$_asset")"
+			download_file "$_url" "$_bundle_path" && _dl_ok=1
+		fi
+		[ "$_dl_ok" -eq 1 ] || { msg err_dl; exit 1; }
+	fi
+
+	msg step_inst
+	tar -xzf "$_bundle_path" -C "$_workdir"
+	if [ "$_pm" = "apk" ]; then
+		for _f in "$_workdir"/wrtgate-*.apk "$_workdir"/luci-app-wrtgate-*.apk; do
+			[ -f "$_f" ] && apk add --allow-untrusted "$_f"
+		done
+	else
+		for _f in "$_workdir"/wrtgate_*.ipk "$_workdir"/luci-app-wrtgate_*.ipk; do
+			[ -f "$_f" ] && opkg install "$_f"
+		done
+	fi
+
+	if [ -n "$_missing_deps" ]; then
+		mkdir -p -m 700 "$ETC_WRTGATE"
+		for _d in $_missing_deps; do
+			if ! grep -qxF "$_d" "$ETC_WRTGATE/deps-installed" 2>/dev/null; then
+				printf '%s\n' "$_d" >> "$ETC_WRTGATE/deps-installed"
+			fi
+		done
+	fi
+
+	migrate_legacy
+
+	msg step_fin
+	[ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" enable >/dev/null 2>&1 || true
+	[ -x "${ROOT_PREFIX}/etc/init.d/rpcd" ] && "${ROOT_PREFIX}/etc/init.d/rpcd" reload >/dev/null 2>&1 || true
+	rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+
+	if [ "$NO_START" -eq 0 ] && [ -x "$INIT_SCRIPT" ]; then
+		_en="$(uci -q get wrtgate.main.enabled 2>/dev/null || printf '0')"
+		[ "$_en" = "1" ] && "$INIT_SCRIPT" start >/dev/null 2>&1 || true
+	fi
+
+	_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null || printf '192.168.1.1')"
+	_lan_ip="${_lan_ip%%/*}"
+	msg done_inst "$_lan_ip"
+}
+
+do_uninstall() {
+	if [ "$OPT_YES" -eq 0 ]; then
+		msg confirm_uninst
+		read -r _ans
+		case "$_ans" in
+			y|Y|yes|YES) ;;
+			*) msg aborted; exit 0 ;;
+		esac
+	fi
+
+	[ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
+	[ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" disable >/dev/null 2>&1 || true
+
+	# Kill any leftover ssh/socat processes matching marker
+	for _p in /proc/[0-9]*; do
+		[ -r "$_p/cmdline" ] || continue
+		_cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)"
+		case "$_cmd" in
+			*"-F /var/run/wrtgate/ssh_config"*)
+				kill "${_p##*/}" 2>/dev/null || true
+				;;
+		esac
+	done
+
+	_pm="$(detect_pkgmgr || true)"
+	if [ "$_pm" = "apk" ]; then
+		apk del luci-app-wrtgate wrtgate >/dev/null 2>&1 || true
+		if [ "$OPT_REMOVE_DEPS" -eq 1 ] && [ -r "$ETC_WRTGATE/deps-installed" ]; then
+			while IFS= read -r _d; do
+				[ -n "$_d" ] && apk del "$_d" >/dev/null 2>&1 || true
+			done < "$ETC_WRTGATE/deps-installed"
+		fi
+	elif [ "$_pm" = "opkg" ]; then
+		opkg remove luci-app-wrtgate wrtgate >/dev/null 2>&1 || true
+		if [ "$OPT_REMOVE_DEPS" -eq 1 ] && [ -r "$ETC_WRTGATE/deps-installed" ]; then
+			while IFS= read -r _d; do
+				[ -n "$_d" ] && opkg remove "$_d" >/dev/null 2>&1 || true
+			done < "$ETC_WRTGATE/deps-installed"
+		fi
+	fi
+
+	if [ "$OPT_PURGE" -eq 1 ]; then
+		rm -rf "$ETC_WRTGATE" "$ETC_CONFIG" "${LOG_FILE}"*
+	fi
+
+	[ -x "${ROOT_PREFIX}/etc/init.d/rpcd" ] && "${ROOT_PREFIX}/etc/init.d/rpcd" reload >/dev/null 2>&1 || true
+	rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+	msg done_uninst
+}
+
+case "$ACTION" in
+	install|upgrade) do_install ;;
+	uninstall)       do_uninstall ;;
+	status)
+		if command -v wrtgate >/dev/null 2>&1; then
+			wrtgate status
+		else
+			printf 'wrtgate is not installed.\n'
+		fi
+		;;
+esac

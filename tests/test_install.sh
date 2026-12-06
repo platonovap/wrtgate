@@ -1,0 +1,107 @@
+#!/bin/sh
+# Mock tests for install.sh (install --local, mirror, migration, uninstall --purge)
+set -u
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+INSTALL_SH="$REPO_DIR/install.sh"
+
+TMP_TEST_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_TEST_DIR"' EXIT INT TERM
+
+ROOT_MOCK="$TMP_TEST_DIR/root"
+MOCK_BIN="$TMP_TEST_DIR/bin"
+MOCK_STATE="$TMP_TEST_DIR/state"
+mkdir -p "$ROOT_MOCK/etc/wrtgate" "$ROOT_MOCK/etc/config" "$ROOT_MOCK/etc/init.d" "$ROOT_MOCK/root" "$ROOT_MOCK/var/run" "$ROOT_MOCK/var/log" "$MOCK_BIN" "$MOCK_STATE"
+
+export WRTGATE_ROOT_PREFIX="$ROOT_MOCK"
+export WRTGATE_SKIP_ROOT_CHECK=1
+
+cat << 'EOF' > "$ROOT_MOCK/etc/openwrt_release"
+DISTRIB_RELEASE='24.10.0'
+DISTRIB_ARCH='x86_64'
+EOF
+
+# Legacy tunnel.conf & tunnel.sh for migration test
+cat << 'EOF' > "$ROOT_MOCK/root/tunnel.conf"
+VPS_IP='203.0.113.55'
+VPS_PORT='222'
+VPS_USER='tunnel'
+VPS_PASS='legacySecret!'
+LOCAL_SOCKS_PORT='1085'
+REMOTE_LUCI_PORT='8088'
+REMOTE_SSH_PORT='2222'
+EOF
+printf '#!/bin/sh\necho legacy\n' > "$ROOT_MOCK/root/tunnel.sh"
+printf '/root/tunnel.sh </dev/null >/dev/null 2>&1 &\nexit 0\n' > "$ROOT_MOCK/etc/rc.local"
+
+# Mock opkg, uci, init.d/wrtgate
+cat << EOF > "$MOCK_BIN/opkg"
+#!/bin/sh
+printf '%s\n' "\$*" >> "$MOCK_STATE/opkg.log"
+case "\$1" in
+	status) exit 1 ;;
+	*) exit 0 ;;
+esac
+EOF
+
+cat << EOF > "$MOCK_BIN/uci"
+#!/bin/sh
+case "\$1" in
+	-q)
+		[ "\$2" = "get" ] || exit 0
+		k="\${3##*.}"
+		[ -f "$MOCK_STATE/uci_\$k" ] && cat "$MOCK_STATE/uci_\$k"
+		;;
+	set)
+		kv="\${2#wrtgate.main.}"
+		k="\${kv%%=*}"; v="\${kv#*=}"
+		printf '%s' "\$v" > "$MOCK_STATE/uci_\$k"
+		;;
+	commit) : ;;
+esac
+EOF
+chmod +x "$MOCK_BIN/opkg" "$MOCK_BIN/uci"
+printf '#!/bin/sh\nexit 0\n' > "$ROOT_MOCK/etc/init.d/wrtgate"
+chmod +x "$ROOT_MOCK/etc/init.d/wrtgate"
+
+export PATH="$MOCK_BIN:$PATH"
+
+# Build fake bundle
+BUNDLE_SRC="$TMP_TEST_DIR/bundle_src"
+mkdir -p "$BUNDLE_SRC"
+printf 'fake ipk\n' > "$BUNDLE_SRC/wrtgate_0.1.0_all.ipk"
+printf 'fake luci ipk\n' > "$BUNDLE_SRC/luci-app-wrtgate_0.1.0_all.ipk"
+BUNDLE_TGZ="$TMP_TEST_DIR/wrtgate-bundle-ipk.tar.gz"
+tar -czf "$BUNDLE_TGZ" -C "$BUNDLE_SRC" .
+
+PASS=0
+FAIL=0
+assert_ok() {
+	_n="$1"; shift
+	if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$_n"; fi
+}
+assert_eq() {
+	_n="$1"; _e="$2"; _a="$3"
+	if [ "$_e" = "$_a" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: %s (expected "%s", got "%s")\n' "$_n" "$_e" "$_a"; fi
+}
+
+# 1. Local install + migration
+assert_ok "install --local" sh "$INSTALL_SH" install --local "$BUNDLE_TGZ" --yes --no-start --lang en >/dev/null
+assert_ok "opkg installed wrtgate" grep -q "install .*wrtgate_0.1.0_all.ipk" "$MOCK_STATE/opkg.log"
+assert_ok "opkg installed luci-app-wrtgate" grep -q "install .*luci-app-wrtgate_0.1.0_all.ipk" "$MOCK_STATE/opkg.log"
+assert_eq "migrated vps_host" "203.0.113.55" "$(cat "$MOCK_STATE/uci_vps_host")"
+assert_eq "migrated vps_port" "222" "$(cat "$MOCK_STATE/uci_vps_port")"
+assert_eq "migrated secret" "legacySecret!" "$(cat "$ROOT_MOCK/etc/wrtgate/secret")"
+assert_ok "tunnel.conf renamed to .migrated" test -f "$ROOT_MOCK/root/tunnel.conf.migrated"
+assert_ok "tunnel.sh renamed to .migrated" test -f "$ROOT_MOCK/root/tunnel.sh.migrated"
+assert_ok "rc.local cleaned" sh -c "! grep -q 'tunnel\.sh' '$ROOT_MOCK/etc/rc.local'"
+
+# 2. Uninstall --purge --yes (idempotent)
+assert_ok "uninstall --purge" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
+assert_ok "opkg removed wrtgate" grep -q "remove luci-app-wrtgate wrtgate" "$MOCK_STATE/opkg.log"
+assert_ok "etc/wrtgate purged" test ! -d "$ROOT_MOCK/etc/wrtgate"
+assert_ok "uninstall idempotent" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
+
+printf 'Results: %d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
