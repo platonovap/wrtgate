@@ -460,7 +460,7 @@ gen_ssh_config() {
 		printf '    HostName %s\n' "$CFG_vps_host"
 		printf '    Port %s\n' "$CFG_vps_port"
 		printf '    User %s\n' "$CFG_vps_user"
-		printf '    LogLevel ERROR\n'
+		printf '    LogLevel INFO\n'
 		printf '    PreferredAuthentications password,keyboard-interactive\n'
 		printf '    PubkeyAuthentication no\n'
 		printf '    NumberOfPasswordPrompts 1\n'

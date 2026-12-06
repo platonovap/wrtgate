@@ -196,7 +196,9 @@ while [ "$STOP_REQ" -eq 0 ]; do
 	_set_state "connecting" "" "$_attempt" "0" ""
 	log_msg INFO "Connecting to ${CFG_vps_user}@${CFG_vps_host}:${CFG_vps_port} (attempt $((_attempt + 1)))"
 
-	sshpass -f "$WRTGATE_SECRET_FILE" ssh -F "$WRTGATE_SSH_CONFIG" -N -T wrtgate-target 2>"$WRTGATE_SSH_ERR" &
+	_ssh_bin="ssh"
+	[ -x /usr/libexec/ssh-openssh ] && _ssh_bin="/usr/libexec/ssh-openssh"
+	sshpass -f "$WRTGATE_SECRET_FILE" "$_ssh_bin" -F "$WRTGATE_SSH_CONFIG" -N -T wrtgate-target 2>"$WRTGATE_SSH_ERR" &
 	_SSH_PID=$!
 	write_status "connecting" "" "$_t0" "$_attempt" "0" "$_sessions" "$_last_ok" "$_SSH_PID"
 
@@ -270,7 +272,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
 	_code="$(classify_error "$_rc" "$WRTGATE_SSH_ERR")"
 	_first_err=""
 	if [ -r "$WRTGATE_SSH_ERR" ]; then
-		_first_err="$(head -n 1 "$WRTGATE_SSH_ERR" 2>/dev/null | tr -d '\r')"
+		_first_err="$(grep -vE '^[[:space:]]*$|^Warning: Permanently added' "$WRTGATE_SSH_ERR" 2>/dev/null | head -n 1 | tr -d '\r')"
 	fi
 	if [ -n "$_first_err" ]; then
 		log_msg ERROR "Disconnected (rc=$_rc, code=$_code, dur=${_dur}s): $_first_err"
