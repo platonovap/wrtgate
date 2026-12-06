@@ -3,6 +3,9 @@
 /build_dir/
 /staging_dir/
 /tmp/
+/dist/
+/out/
+/artifacts/
 *.ipk
 *.apk
 *.tar.gz
@@ -14,6 +17,12 @@ known_hosts
 *.err
 *.log
 *.pid
+
+# Internal / planning / legacy local scripts (do not publish)
+task.md
+PROGRESS.md
+ssh.sh
+docs/*/DEVELOPMENT.md
 
 # Editor & OS
 .DS_Store

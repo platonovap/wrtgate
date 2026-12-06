@@ -34,7 +34,6 @@ Then open LuCI: **Services → WrtGate** (`http://<router-ip>/cgi-bin/luci/admin
 | [VPS Setup](docs/en/VPS-SETUP.md) | `setup-vps.sh` options, remote run, manual sshd/firewall config |
 | [Troubleshooting](docs/en/TROUBLESHOOTING.md) | Common errors (`E_AUTH`, `E_FORWARD`, fail2ban, etc.) |
 | [Architecture](docs/en/ARCHITECTURE.md) | State machine, file formats, ubus API, security |
-| [Development](docs/en/DEVELOPMENT.md) | Building with OpenWrt SDK, tests, CI/CD, manual checklist |
 
 ## License
 

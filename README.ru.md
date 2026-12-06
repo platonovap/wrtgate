@@ -34,7 +34,6 @@ wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install
 | [Настройка VPS](docs/ru/VPS-SETUP.md) | Опции `setup-vps.sh`, удалённый запуск, ручная настройка sshd/firewall |
 | [Устранение неполадок](docs/ru/TROUBLESHOOTING.md) | Симптомы и решения (`E_AUTH`, `E_FORWARD`, fail2ban и др.) |
 | [Архитектура](docs/ru/ARCHITECTURE.md) | Автомат состояний, форматы файлов, ubus API, безопасность |
-| [Разработка](docs/ru/DEVELOPMENT.md) | Сборка в OpenWrt SDK, тесты, CI/CD, ручной чек-лист |
 
 ## Лицензия
 
