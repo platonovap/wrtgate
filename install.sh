@@ -307,7 +307,7 @@ migrate_legacy() {
 		if [ -n "$VPS_PASS" ]; then
 			(
 				umask 077
-				mkdir -p -m 700 "$ETC_WRTGATE"
+				mkdir -p "$ETC_WRTGATE" && chmod 700 "$ETC_WRTGATE"
 				printf '%s\n' "$VPS_PASS" > "$ETC_WRTGATE/secret"
 				chmod 600 "$ETC_WRTGATE/secret"
 			)
@@ -378,7 +378,7 @@ do_install() {
 	fi
 
 	if [ -n "$_missing_deps" ]; then
-		mkdir -p -m 700 "$ETC_WRTGATE"
+		mkdir -p "$ETC_WRTGATE" && chmod 700 "$ETC_WRTGATE"
 		for _d in $_missing_deps; do
 			if ! grep -qxF "$_d" "$ETC_WRTGATE/deps-installed" 2>/dev/null; then
 				printf '%s\n' "$_d" >> "$ETC_WRTGATE/deps-installed"

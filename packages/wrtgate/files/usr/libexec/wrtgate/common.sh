@@ -88,6 +88,7 @@ _is_ipv4() {
 	esac
 	_old_ifs="$IFS"
 	IFS='.'
+	# shellcheck disable=SC2086
 	set -- $_ip
 	IFS="$_old_ifs"
 	[ $# -eq 4 ] || return 1
@@ -310,6 +311,7 @@ listening() {
 	if _is_ipv4 "$_lhost"; then
 		_old_ifs="$IFS"
 		IFS='.'
+		# shellcheck disable=SC2086
 		set -- $_lhost
 		IFS="$_old_ifs"
 		_hex_ip_le="$(printf '%02X%02X%02X%02X' "$4" "$3" "$2" "$1")"
@@ -363,7 +365,7 @@ write_status() {
 	_last_ok="$7"
 	_pid="$8"
 
-	[ -d "$WRTGATE_RUN_DIR" ] || mkdir -p -m 700 "$WRTGATE_RUN_DIR"
+	[ -d "$WRTGATE_RUN_DIR" ] || { mkdir -p "$WRTGATE_RUN_DIR" && chmod 700 "$WRTGATE_RUN_DIR"; }
 	_tmp="${WRTGATE_STATUS_FILE}.tmp.$$"
 	{
 		printf 'state=%s\n' "$_st"
@@ -443,7 +445,7 @@ classify_error() {
 # --- SSH config generation ---
 
 gen_ssh_config() {
-	[ -d "$WRTGATE_RUN_DIR" ] || mkdir -p -m 700 "$WRTGATE_RUN_DIR"
+	[ -d "$WRTGATE_RUN_DIR" ] || { mkdir -p "$WRTGATE_RUN_DIR" && chmod 700 "$WRTGATE_RUN_DIR"; }
 	if [ "$CFG_host_key_check" = "tofu" ]; then
 		_strict="accept-new"
 		_kh_file="$WRTGATE_KNOWN_HOSTS"

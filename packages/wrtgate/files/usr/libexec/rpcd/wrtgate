@@ -135,7 +135,7 @@ EOF
 					esac
 					(
 						umask 077
-						mkdir -p -m 700 "$WRTGATE_DIR"
+						mkdir -p "$WRTGATE_DIR" && chmod 700 "$WRTGATE_DIR"
 						_tmp="${WRTGATE_SECRET_FILE}.tmp.$$"
 						printf '%s\n' "$_pw" > "$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WRTGATE_SECRET_FILE"
 					)

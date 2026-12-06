@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Apply version if provided
         if: inputs.version != ''
@@ -44,7 +44,7 @@ jobs:
           find bin -type f \( -name "wrtgate*.${{ matrix.ext }}" -o -name "luci-app-wrtgate*.${{ matrix.ext }}" \) -exec cp -v {} out/ \;
 
       - name: Upload package artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wrtgate-${{ matrix.ext }}
           path: out/*.${{ matrix.ext }}

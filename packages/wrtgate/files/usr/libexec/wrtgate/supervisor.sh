@@ -65,7 +65,7 @@ trap '_on_usr1' USR1
 isleep() {
 	_sec="$1"
 	[ "$_sec" -gt 0 ] || return 0
-	sleep "$_sec" </dev/null >/dev/null 2>&1 &
+	sleep "$_sec" >/dev/null 2>&1 &
 	_SLEEP_PID=$!
 	wait "$_SLEEP_PID" 2>/dev/null || true
 	_SLEEP_PID=""
@@ -128,7 +128,7 @@ _calc_backoff() {
 	printf '%s' "$_delay"
 }
 
-mkdir -p -m 700 "$WRTGATE_DIR" "$WRTGATE_RUN_DIR"
+mkdir -p "$WRTGATE_DIR" "$WRTGATE_RUN_DIR" && chmod 700 "$WRTGATE_DIR" "$WRTGATE_RUN_DIR"
 log_msg INFO "Supervisor started (version $WRTGATE_VERSION)"
 
 while [ "$STOP_REQ" -eq 0 ]; do
