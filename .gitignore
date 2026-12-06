@@ -1,0 +1,24 @@
+# Build artifacts & SDK
+bin/
+build_dir/
+staging_dir/
+tmp/
+*.ipk
+*.apk
+*.tar.gz
+sdk/
+
+# Runtime & secrets
+secret
+known_hosts
+*.err
+*.log
+*.pid
+
+# Editor & OS
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/

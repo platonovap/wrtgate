@@ -1,0 +1,52 @@
+# PROGRESS
+
+## Статус фаз
+
+| Фаза | Статус | Дата | Примечание |
+|---|---|---|---|
+| P0. Подготовка и проверка фактов | done | 2026-12-06 | Скелет, LICENSE, VERSION, .gitignore, .gitattributes, R1..R13 |
+| P1. Библиотека и конфигурация | todo | — | — |
+| P2. Supervisor, init, hotplug, CLI | todo | — | — |
+| P3. rpcd-бэкенд и ACL | todo | — | — |
+| P4. LuCI-интерфейс | todo | — | — |
+| P5. Пакетирование | todo | — | — |
+| P6. Установщик `install.sh` | todo | — | — |
+| P7. Скрипт VPS `setup-vps.sh` | todo | — | — |
+| P8. CI/CD | todo | — | — |
+| P9. Документация | todo | — | — |
+| P10. Интеграция и приёмка | todo | — | — |
+
+## Принятые решения / отклонения от task.md
+
+- `.gitattributes` настроен с `eol=lf` для всех скриптов, JS, JSON, YAML, Markdown и `Makefile`, так как код исполняется на Linux/OpenWrt (BusyBox ash).
+- По R5 (`sshpass`): официальный man `sshpass` документирует коды выхода 1–6 (5 = неверный пароль, 6 = неизвестный ключ хоста); код 7 не документирован в базовом `sshpass`, поэтому `classify_error` опирается на `rc=5` и текст stderr `Permission denied` для `E_AUTH`, и на `rc=6|7` + тексты `REMOTE HOST IDENTIFICATION HAS CHANGED` / `Host key verification failed` для `E_HOSTKEY`.
+
+## Результаты проверки фактов (раздел 14)
+
+| # | Статус | Источник / Примечание |
+|---|---|---|
+| R1 | проверено | OpenWrt 24.10.x использует `opkg` (`.ipk`), начиная с OpenWrt 25.12 — `apk` (`.apk`) с флагом `--allow-untrusted` для локальных неподписанных пакетов (openwrt.org). |
+| R2 | проверено | Имена пакетов в официальных feeds: `openssh-client`, `sshpass`, `socat`, `jshn`, `rpcd`, `luci-base` (openwrt.org). `libubus-lua` не требуется для shell rpcd-плагина. |
+| R3 | TODO(verify) | Синтаксис `socat - SOCKS5:HOST:%h:%p,socksport=PORT` взят из рабочего `ssh.sh` на роутере; проверить на OpenWrt 24.10. |
+| R4 | TODO(verify) | При установленном `openssh-client` проверить отсутствие конфликта симлинков с `dropbear` (`ssh -V`) в контейнере `openwrt/rootfs`. |
+| R5 | проверено | `sshpass` man page: `5` = invalid password, `6` = host key unknown. Код `7` не стандартный, дополнительно проверяется текст stderr OpenSSH. |
+| R6 | TODO(verify) | Порядок `LocalCommand` vs `ExitOnForwardFailure` проверить на реальном OpenSSH в E2E/контейнере; используется `stable_wait=5`. |
+| R7 | TODO(verify) | `procd_send_signal`, `procd_add_reload_trigger`, `nice 10`, `respawn` проверить по `/lib/functions/procd.sh` в `openwrt/rootfs`. |
+| R8 | проверено | `openwrt/gh-action-sdk` использует env-переменные `ARCH` и `FEED_DIR` (github.com/openwrt/gh-action-sdk). Теги `openwrt/rootfs`: `<target>-openwrt-24.10` / `<target>-openwrt-25.12` (или `-SNAPSHOT`). |
+| R9 | TODO(verify) | Проверить совместимость LuCI JS API (`form`, `poll`, `rpc`, `handleSaveApply`) в 24.10 и 25.x (или отметить в ручном чек-листе). |
+| R10 | проверено | `sshd_config(5)` (man7.org): `Match User` поддерживает `AllowTcpForwarding remote`, `PermitListen host:port`, `GatewayPorts`, `PasswordAuthentication`, `PermitRootLogin`, `PermitTTY`, `ClientAliveInterval/CountMax`. Совместимость со старыми версиями (`PermitListen` появился в OpenSSH 7.8) проверять через `sshd -t` в `setup-vps.sh`. |
+| R11 | TODO(verify) | Проверить поведение `ssh.socket` на Ubuntu 24.04 и `semanage port` на RHEL 9 на реальных/контейнерных системах. |
+| R12 | TODO(verify) | Замеры размера пакетов и RSS/CPU выполнить в P5/P10. |
+| R13 | TODO(verify) | Работа `gh-proxy.com` для `releases/latest/download/` зависит от внешнего сервиса (указать в docs). |
+
+## Измерения ресурсов (RSS, CPU, размер пакетов)
+
+- Пока не проводились (планируется в P5 и P10).
+
+## Не выполнено / ограничения
+
+- На текущей хост-машине (Windows) `wsl` не запускается (`ERROR_NO_SYSTEM_RESOURCES`), но доступен `docker` (28.3.2), через который можно запускать `busybox`, `shellcheck` и `openwrt/rootfs` при наличии сети.
+
+## Следующий шаг
+
+- Фаза P1: библиотека `common.sh`, дефолтный UCI `/etc/config/wrtgate`, `keep.d/wrtgate` и unit-тесты на BusyBox ash.
