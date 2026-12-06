@@ -139,6 +139,8 @@ EOF
 						_tmp="${WRTGATE_SECRET_FILE}.tmp.$$"
 						printf '%s\n' "$_pw" > "$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WRTGATE_SECRET_FILE"
 					)
+					load_config
+					log_msg INFO "VPS password updated"
 					_signal_hup
 				fi
 				json_init

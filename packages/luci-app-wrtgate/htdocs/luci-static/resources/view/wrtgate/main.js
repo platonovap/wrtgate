@@ -460,7 +460,17 @@ return view.extend({
 		return this.map.save(function() {
 			return Promise.resolve();
 		}).then(function() {
-			return uci.apply(10);
+			return uci.changes();
+		}).then(function(changes) {
+			var hasChanges = changes && changes.wrtgate && Object.keys(changes.wrtgate).length > 0;
+			if (!hasChanges)
+				return;
+			return uci.apply().catch(function(err) {
+				var msg = (err && err.message) ? err.message : String(err || '');
+				if (msg.indexOf('code 5') !== -1 || msg.indexOf('No data') !== -1)
+					return;
+				throw err;
+			});
 		}).then(function() {
 			if (self.pendingPassword)
 				return callSetPassword(self.pendingPassword);

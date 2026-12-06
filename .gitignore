@@ -6,6 +6,7 @@
 /dist/
 /out/
 /artifacts/
+/.sdk-cache/
 *.ipk
 *.apk
 *.tar.gz

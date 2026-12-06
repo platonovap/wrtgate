@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.1] - 2026-12-06
+
+### Fixed
+- **LuCI**: fixed `RPC call to uci/apply failed with ubus code 5` when saving settings with no UCI changes (e.g., updating only the password) by checking `uci.changes()`, calling `uci.apply()` without rollback timer, and ignoring code 5 (`No data`).
+- **rpcd**: added `log_msg` entry when VPS password is updated.
+- **CI/CD**: replaced full-feed `gh-action-sdk` run with direct `openwrt/sdk` container build + `luci.mk` cache, skipping dependency rebuilds to reduce build time from 25+ minutes to ~1–2 minutes.
+
 ## [1.0.0] - 2026-12-06
 
 ### Added
