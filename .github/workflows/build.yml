@@ -43,7 +43,7 @@ jobs:
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: ${{ matrix.arch }}
-          FEED_DIR: packages
+          FEED_DIR: ${{ github.workspace }}/packages
           PACKAGES: wrtgate luci-app-wrtgate
           NO_REFRESH_CHECK: 1
           NO_SHFMT_CHECK: 1
