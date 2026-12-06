@@ -1,0 +1,576 @@
+#!/usr/bin/env bash
+# WrtGate VPS setup script (Debian / Ubuntu / RHEL family)
+# Bash 4+
+set -euo pipefail
+
+# Defaults
+NON_INTERACTIVE=0
+TUNNEL_USER="root"
+CREATE_USER=0
+PASSWORD_MODE="keep"   # keep|prompt|random
+TUNNEL_PASS=""
+LUCI_PORT=8088
+SSH_FWD_PORT=2222
+ALLOW_FROM=""
+FIREWALL_MODE="auto"   # auto|ufw|firewalld|iptables|nftables|none
+FAIL2BAN_MODE="skip"   # skip|show|ignore=...
+OPT_LANG=""
+OPT_YES=0
+DRY_RUN=0
+ACTION="setup"         # setup|status|uninstall|remote
+REMOTE_TARGET=""
+REMOTE_PORT=22
+FORWARD_ARGS=()
+
+SSHD_CONFIG="/etc/ssh/sshd_config"
+SSHD_DROPIN="/etc/ssh/sshd_config.d/50-wrtgate.conf"
+BACKUP_ROOT="/var/backups/wrtgate-vps"
+LOG_FILE="/var/log/wrtgate-vps-setup.log"
+
+usage() {
+	cat << 'EOF'
+Usage: setup-vps.sh [options]
+  (no options)                   Interactive setup
+  --non-interactive              Use options / defaults without prompts
+  --user <name>                  Tunnel SSH user (default: root)
+  --create-user                  Create dedicated nologin user if missing
+  --password-prompt              Prompt for user password
+  --password-random              Generate a random password
+  --luci-port <port>             Remote LuCI forwarded port (default: 8088)
+  --ssh-fwd-port <port>          Remote SSH forwarded port (default: 2222)
+  --allow-from <CIDR[,CIDR...]>  Restrict source IPs allowed to access forwarded ports
+  --firewall <mode>              auto|ufw|firewalld|iptables|nftables|none
+  --fail2ban <mode>              skip|show|ignore=<IP,...>
+  --lang <en|ru>                 UI language (default: from $LANG)
+  --yes, -y                      Skip final confirmation
+  --dry-run                      Print commands and diffs without modifying system
+  --status                       Show current sshd, ports, firewall, fail2ban status
+  --uninstall                    Revert WrtGate sshd and firewall changes
+  --remote [user@]host [-p port] Copy and run this script on a remote VPS
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--non-interactive) NON_INTERACTIVE=1; FORWARD_ARGS+=("$1") ;;
+		--user)            shift; TUNNEL_USER="${1:-root}"; FORWARD_ARGS+=("--user" "$TUNNEL_USER") ;;
+		--create-user)     CREATE_USER=1; FORWARD_ARGS+=("$1") ;;
+		--password-prompt) PASSWORD_MODE="prompt"; FORWARD_ARGS+=("$1") ;;
+		--password-random) PASSWORD_MODE="random"; FORWARD_ARGS+=("$1") ;;
+		--luci-port)       shift; LUCI_PORT="${1:-8088}"; FORWARD_ARGS+=("--luci-port" "$LUCI_PORT") ;;
+		--ssh-fwd-port)    shift; SSH_FWD_PORT="${1:-2222}"; FORWARD_ARGS+=("--ssh-fwd-port" "$SSH_FWD_PORT") ;;
+		--allow-from)      shift; ALLOW_FROM="${1:-}"; FORWARD_ARGS+=("--allow-from" "$ALLOW_FROM") ;;
+		--firewall)        shift; FIREWALL_MODE="${1:-auto}"; FORWARD_ARGS+=("--firewall" "$FIREWALL_MODE") ;;
+		--fail2ban)        shift; FAIL2BAN_MODE="${1:-skip}"; FORWARD_ARGS+=("--fail2ban" "$FAIL2BAN_MODE") ;;
+		--lang)            shift; OPT_LANG="${1:-en}"; FORWARD_ARGS+=("--lang" "$OPT_LANG") ;;
+		--yes|-y)          OPT_YES=1; FORWARD_ARGS+=("$1") ;;
+		--dry-run)         DRY_RUN=1; FORWARD_ARGS+=("$1") ;;
+		--status)          ACTION="status"; FORWARD_ARGS+=("$1") ;;
+		--uninstall)       ACTION="uninstall"; FORWARD_ARGS+=("$1") ;;
+		--remote)
+			ACTION="remote"
+			shift
+			REMOTE_TARGET="${1:-}"
+			;;
+		-p)
+			shift
+			REMOTE_PORT="${1:-22}"
+			;;
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*)
+			echo "Unknown option: $1" >&2
+			usage >&2
+			exit 1
+			;;
+	esac
+	shift
+done
+
+if [[ -z "$OPT_LANG" ]]; then
+	case "${LANG:-}" in
+		ru*|RU*) OPT_LANG="ru" ;;
+		*)       OPT_LANG="en" ;;
+	esac
+fi
+
+t_msg() {
+	local key="$1"
+	if [[ "$OPT_LANG" == "ru" ]]; then
+		case "$key" in
+			title)       echo "=== Настройка VPS для WrtGate ===" ;;
+			need_root)   echo "Требуются права root (перезапуск через sudo)..." ;;
+			detected_ports) echo "Обнаруженные порты sshd (не изменяются):" ;;
+			ask_user)    echo "Пользователь SSH для туннеля [root] (рекомендуется создать выделенного, напр. wrtgate):" ;;
+			warn_root)   echo "ВНИМАНИЕ: использование root удобно, но выделенный пользователь безопаснее." ;;
+			ask_create)  echo "Создать выделенного пользователя с оболочкой nologin? [Y/n]:" ;;
+			ask_pass)    echo "Пароль: 1) оставить текущий  2) задать новый  3) сгенерировать [1]:" ;;
+			ask_luci)    echo "Порт на VPS для LuCI роутера [8088]:" ;;
+			ask_ssh)     echo "Порт на VPS для SSH роутера [2222]:" ;;
+			ask_allow)   echo "Разрешить доступ к пробросам только с IP/CIDR (пусто = отовсюду):" ;;
+			warn_open)   echo "ВНИМАНИЕ: пробросы будут доступны с любого IP (0.0.0.0). Рекомендуется ограничить через firewall." ;;
+			ask_fw)      echo "Настроить firewall? Обнаружен:" ;;
+			ask_enable_fw) echo "Firewall сейчас выключен. Включить его? [y/N]:" ;;
+			confirm)     echo "Применить эти настройки? [y/N]:" ;;
+			aborted)     echo "Отменено." ;;
+			dry_note)    echo "[DRY-RUN] Изменения не применяются." ;;
+			done_title)  echo "=== Настройка VPS завершена ===" ;;
+			*)           echo "$key" ;;
+		esac
+	else
+		case "$key" in
+			title)       echo "=== WrtGate VPS Setup ===" ;;
+			need_root)   echo "Root privileges required (re-executing via sudo)..." ;;
+			detected_ports) echo "Detected sshd listening port(s) (unchanged):" ;;
+			ask_user)    echo "SSH user for tunnel [root] (dedicated user like 'wrtgate' recommended):" ;;
+			warn_root)   echo "WARNING: using root works out of the box, but a dedicated user is safer." ;;
+			ask_create)  echo "Create dedicated user with nologin shell? [Y/n]:" ;;
+			ask_pass)    echo "Password: 1) keep current  2) set new  3) generate random [1]:" ;;
+			ask_luci)    echo "VPS port for router LuCI [8088]:" ;;
+			ask_ssh)     echo "VPS port for router SSH [2222]:" ;;
+			ask_allow)   echo "Restrict forwarded port access to IP/CIDR (empty = any):" ;;
+			warn_open)   echo "WARNING: forwarded ports will listen on 0.0.0.0 (open to the internet)." ;;
+			ask_fw)      echo "Configure firewall? Detected:" ;;
+			ask_enable_fw) echo "Firewall is currently disabled. Enable it? [y/N]:" ;;
+			confirm)     echo "Apply these changes? [y/N]:" ;;
+			aborted)     echo "Aborted." ;;
+			dry_note)    echo "[DRY-RUN] No changes will be made." ;;
+			done_title)  echo "=== VPS setup complete ===" ;;
+			*)           echo "$key" ;;
+		esac
+	fi
+}
+
+tty_read() {
+	local __var="$1"
+	local __prompt="$2"
+	local __silent="${3:-0}"
+	local __val=""
+	printf '%s ' "$__prompt" > /dev/tty
+	if [[ "$__silent" -eq 1 ]]; then
+		stty -echo < /dev/tty
+		IFS= read -r __val < /dev/tty
+		stty echo < /dev/tty
+		printf '\n' > /dev/tty
+	else
+		IFS= read -r __val < /dev/tty
+	fi
+	printf -v "$__var" '%s' "$__val"
+}
+
+run_cmd() {
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		echo "[dry-run] $*"
+	else
+		"$@"
+	fi
+}
+
+# Remote execution mode
+if [[ "$ACTION" == "remote" ]]; then
+	if [[ -z "$REMOTE_TARGET" ]]; then
+		echo "Error: --remote requires [user@]host" >&2
+		exit 1
+	fi
+	_self="$(readlink -f "$0")"
+	_r_tmp="/tmp/wrtgate-setup-vps.$$.sh"
+	echo "Copying setup-vps.sh to ${REMOTE_TARGET}:${_r_tmp} (port ${REMOTE_PORT})..."
+	scp -P "$REMOTE_PORT" "$_self" "${REMOTE_TARGET}:${_r_tmp}"
+	ssh -t -p "$REMOTE_PORT" "$REMOTE_TARGET" "sudo bash '${_r_tmp}' ${FORWARD_ARGS[*]}; rm -f '${_r_tmp}'"
+	exit $?
+fi
+
+# Root check (skip for dry-run)
+if [[ "$DRY_RUN" -eq 0 && "$(id -u)" -ne 0 ]]; then
+	t_msg need_root
+	exec sudo bash "$0" "${FORWARD_ARGS[@]}"
+fi
+
+detect_os() {
+	OS_ID="unknown"
+	OS_FAMILY="unknown"
+	if [[ -r /etc/os-release ]]; then
+		# shellcheck source=/dev/null
+		. /etc/os-release
+		OS_ID="${ID:-unknown}"
+		case "$OS_ID" in
+			debian|ubuntu|linuxmint) OS_FAMILY="debian" ;;
+			rhel|centos|rocky|almalinux|fedora) OS_FAMILY="rhel" ;;
+		esac
+	fi
+}
+
+detect_sshd_unit() {
+	if systemctl list-unit-files 2>/dev/null | grep -q '^ssh\.service'; then
+		echo "ssh"
+	elif systemctl list-unit-files 2>/dev/null | grep -q '^sshd\.service'; then
+		echo "sshd"
+	elif [[ "$OS_FAMILY" == "debian" ]]; then
+		echo "ssh"
+	else
+		echo "sshd"
+	fi
+}
+
+detect_sshd_ports() {
+	local ports=""
+	if command -v sshd >/dev/null 2>&1; then
+		ports="$(sshd -T 2>/dev/null | awk '/^port / {print $2}' | tr '\n' ' ' || true)"
+	fi
+	if [[ -z "$ports" ]]; then
+		ports="22"
+	fi
+	echo "$ports"
+}
+
+detect_firewall() {
+	if [[ "$FIREWALL_MODE" != "auto" ]]; then
+		echo "$FIREWALL_MODE"
+		return
+	fi
+	if command -v ufw >/dev/null 2>&1; then
+		echo "ufw"
+	elif command -v firewall-cmd >/dev/null 2>&1; then
+		echo "firewalld"
+	elif command -v nft >/dev/null 2>&1; then
+		echo "nftables"
+	elif command -v iptables >/dev/null 2>&1; then
+		echo "iptables"
+	else
+		echo "none"
+	fi
+}
+
+validate_port() {
+	local p="$1"
+	[[ "$p" =~ ^[0-9]+$ ]] && [[ "$p" -ge 1 && "$p" -le 65535 ]]
+}
+
+do_status() {
+	detect_os
+	echo "OS: $OS_ID ($OS_FAMILY)"
+	echo "sshd ports: $(detect_sshd_ports)"
+	if [[ -f "$SSHD_DROPIN" ]]; then
+		echo "--- $SSHD_DROPIN ---"
+		cat "$SSHD_DROPIN"
+	elif grep -q '# BEGIN wrtgate' "$SSHD_CONFIG" 2>/dev/null; then
+		echo "--- $SSHD_CONFIG (wrtgate block) ---"
+		sed -n '/# BEGIN wrtgate/,/# END wrtgate/p' "$SSHD_CONFIG"
+	else
+		echo "sshd wrtgate config: not found"
+	fi
+	echo "--- Listening ports ---"
+	ss -ltnp 2>/dev/null | grep -E ":(22|${LUCI_PORT}|${SSH_FWD_PORT})\b" || true
+	local fw
+	fw="$(detect_firewall)"
+	echo "Firewall: $fw"
+	case "$fw" in
+		ufw) ufw status 2>/dev/null || true ;;
+		firewalld) firewall-cmd --list-all 2>/dev/null || true ;;
+		iptables) iptables -S 2>/dev/null | grep wrtgate || true ;;
+		nftables) nft list ruleset 2>/dev/null | grep -A2 -B2 wrtgate || true ;;
+	esac
+	if command -v fail2ban-client >/dev/null 2>&1; then
+		echo "--- fail2ban ---"
+		fail2ban-client status sshd 2>/dev/null || true
+	fi
+}
+
+do_uninstall() {
+	detect_os
+	local unit
+	unit="$(detect_sshd_unit)"
+	if [[ -f "$SSHD_DROPIN" ]]; then
+		run_cmd rm -f "$SSHD_DROPIN"
+	fi
+	if [[ -f "$SSHD_CONFIG" ]] && grep -q '# BEGIN wrtgate' "$SSHD_CONFIG" 2>/dev/null; then
+		run_cmd sed -i '/# BEGIN wrtgate/,/# END wrtgate/d' "$SSHD_CONFIG"
+	fi
+	if [[ "$DRY_RUN" -eq 0 ]]; then
+		sshd -t
+		systemctl reload "$unit" || true
+	else
+		echo "[dry-run] sshd -t && systemctl reload $unit"
+	fi
+
+	local fw
+	fw="$(detect_firewall)"
+	case "$fw" in
+		ufw)
+			for p in "$LUCI_PORT" "$SSH_FWD_PORT"; do
+				run_cmd ufw delete allow "${p}/tcp" || true
+			done
+			;;
+		firewalld)
+			for p in "$LUCI_PORT" "$SSH_FWD_PORT"; do
+				run_cmd firewall-cmd --permanent --remove-port="${p}/tcp" || true
+			done
+			run_cmd firewall-cmd --reload || true
+			;;
+	esac
+	echo "WrtGate VPS configuration removed."
+}
+
+if [[ "$ACTION" == "status" ]]; then
+	do_status
+	exit 0
+fi
+
+if [[ "$ACTION" == "uninstall" ]]; then
+	do_uninstall
+	exit 0
+fi
+
+detect_os
+SSHD_PORTS="$(detect_sshd_ports)"
+DETECTED_FW="$(detect_firewall)"
+
+if [[ "$NON_INTERACTIVE" -eq 0 ]]; then
+	t_msg title
+	[[ "$DRY_RUN" -eq 1 ]] && t_msg dry_note
+	echo "$(t_msg detected_ports) $SSHD_PORTS"
+
+	tty_read _ans "$(t_msg ask_user)"
+	[[ -n "$_ans" ]] && TUNNEL_USER="$_ans"
+
+	if [[ "$TUNNEL_USER" == "root" ]]; then
+		t_msg warn_root
+	elif ! id "$TUNNEL_USER" >/dev/null 2>&1; then
+		tty_read _ans "$(t_msg ask_create)"
+		case "${_ans:-Y}" in
+			y|Y|yes|YES) CREATE_USER=1 ;;
+		esac
+	fi
+
+	tty_read _ans "$(t_msg ask_pass)"
+	case "${_ans:-1}" in
+		2)
+			PASSWORD_MODE="prompt"
+			tty_read TUNNEL_PASS "Password:" 1
+			;;
+		3)
+			PASSWORD_MODE="random"
+			;;
+		*)
+			PASSWORD_MODE="keep"
+			;;
+	esac
+
+	tty_read _ans "$(t_msg ask_luci)"
+	[[ -n "$_ans" ]] && LUCI_PORT="$_ans"
+	tty_read _ans "$(t_msg ask_ssh)"
+	[[ -n "$_ans" ]] && SSH_FWD_PORT="$_ans"
+
+	tty_read _ans "$(t_msg ask_allow)"
+	ALLOW_FROM="$_ans"
+	[[ -z "$ALLOW_FROM" ]] && t_msg warn_open
+
+	echo "$(t_msg ask_fw) $DETECTED_FW"
+	if [[ "$DETECTED_FW" == "ufw" ]] && ! ufw status 2>/dev/null | grep -q "Status: active"; then
+		tty_read _ans "$(t_msg ask_enable_fw)"
+		case "$_ans" in
+			y|Y|yes|YES) ENABLE_FW=1 ;;
+			*) ENABLE_FW=0 ;;
+		esac
+	else
+		ENABLE_FW=0
+	fi
+
+	if [[ "$OPT_YES" -eq 0 ]]; then
+		echo "--- Summary ---"
+		echo "User: $TUNNEL_USER (create=$CREATE_USER), LuCI port: $LUCI_PORT, SSH fwd port: $SSH_FWD_PORT, Allow-from: ${ALLOW_FROM:-any}, Firewall: $DETECTED_FW"
+		tty_read _ans "$(t_msg confirm)"
+		case "$_ans" in
+			y|Y|yes|YES) ;;
+			*) t_msg aborted; exit 0 ;;
+		esac
+	fi
+fi
+
+# Validate ports
+validate_port "$LUCI_PORT" || { echo "Invalid LUCI_PORT: $LUCI_PORT" >&2; exit 1; }
+validate_port "$SSH_FWD_PORT" || { echo "Invalid SSH_FWD_PORT: $SSH_FWD_PORT" >&2; exit 1; }
+[[ "$LUCI_PORT" -ne "$SSH_FWD_PORT" ]] || { echo "LUCI_PORT and SSH_FWD_PORT must differ" >&2; exit 1; }
+
+if [[ "$PASSWORD_MODE" == "random" ]]; then
+	TUNNEL_PASS="$(tr -dc 'A-Za-z0-9!@#%_' </dev/urandom | head -c 20 || true)"
+	echo "Generated password for $TUNNEL_USER (save it now): $TUNNEL_PASS"
+fi
+
+# Logging & backup
+if [[ "$DRY_RUN" -eq 0 ]]; then
+	mkdir -p "$(dirname "$LOG_FILE")"
+	exec > >(tee -a "$LOG_FILE") 2>&1
+	TS="$(date +%Y%m%d-%H%M%S)"
+	BDIR="${BACKUP_ROOT}/${TS}"
+	mkdir -p -m 700 "$BDIR"
+	[[ -f "$SSHD_CONFIG" ]] && cp -a "$SSHD_CONFIG" "$BDIR/"
+	[[ -f "$SSHD_DROPIN" ]] && cp -a "$SSHD_DROPIN" "$BDIR/"
+fi
+
+# Create user if requested
+if [[ "$CREATE_USER" -eq 1 && "$TUNNEL_USER" != "root" ]]; then
+	if ! id "$TUNNEL_USER" >/dev/null 2>&1; then
+		run_cmd useradd -r -m -s /usr/sbin/nologin "$TUNNEL_USER"
+	fi
+fi
+
+# Set password if requested
+if [[ -n "$TUNNEL_PASS" ]]; then
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		echo "[dry-run] chpasswd for $TUNNEL_USER"
+	else
+		printf '%s:%s\n' "$TUNNEL_USER" "$TUNNEL_PASS" | chpasswd
+	fi
+fi
+
+# Build sshd Match block
+build_match_block() {
+	cat << EOF
+# BEGIN wrtgate
+Match User ${TUNNEL_USER}
+    GatewayPorts clientspecified
+    AllowTcpForwarding remote
+    PasswordAuthentication yes
+EOF
+	if [[ "$TUNNEL_USER" == "root" ]]; then
+		echo "    PermitRootLogin yes"
+	else
+		echo "    PermitListen 0.0.0.0:${LUCI_PORT} 0.0.0.0:${SSH_FWD_PORT}"
+		echo "    PermitTTY no"
+	fi
+	cat << EOF
+    X11Forwarding no
+    AllowAgentForwarding no
+    ClientAliveInterval 30
+    ClientAliveCountMax 3
+# END wrtgate
+EOF
+}
+
+MATCH_CONTENT="$(build_match_block)"
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+	echo "[dry-run] sshd config block:"
+	echo "$MATCH_CONTENT"
+else
+	if grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" 2>/dev/null; then
+		mkdir -p /etc/ssh/sshd_config.d
+		printf '%s\n' "$MATCH_CONTENT" > "$SSHD_DROPIN"
+		chmod 600 "$SSHD_DROPIN"
+	else
+		sed -i '/# BEGIN wrtgate/,/# END wrtgate/d' "$SSHD_CONFIG"
+		printf '\n%s\n' "$MATCH_CONTENT" >> "$SSHD_CONFIG"
+	fi
+
+	if ! sshd -t; then
+		echo "sshd -t failed! Rolling back..." >&2
+		[[ -f "$BDIR/sshd_config" ]] && cp -a "$BDIR/sshd_config" "$SSHD_CONFIG"
+		rm -f "$SSHD_DROPIN"
+		exit 1
+	fi
+
+	SSHD_UNIT="$(detect_sshd_unit)"
+	systemctl reload "$SSHD_UNIT"
+fi
+
+# Firewall setup: ALWAYS ensure sshd port is allowed FIRST
+apply_firewall() {
+	local fw="$DETECTED_FW"
+	case "$fw" in
+		none) return 0 ;;
+		ufw)
+			for sp in $SSHD_PORTS; do
+				run_cmd ufw allow "${sp}/tcp" comment 'sshd' || true
+			done
+			for fp in "$LUCI_PORT" "$SSH_FWD_PORT"; do
+				if [[ -n "$ALLOW_FROM" ]]; then
+					IFS=',' read -ra _cidrs <<< "$ALLOW_FROM"
+					for c in "${_cidrs[@]}"; do
+						run_cmd ufw allow from "$c" to any port "$fp" proto tcp comment 'wrtgate'
+					done
+				else
+					run_cmd ufw allow "${fp}/tcp" comment 'wrtgate'
+				fi
+			done
+			if [[ "${ENABLE_FW:-0}" -eq 1 ]]; then
+				run_cmd ufw --force enable
+			fi
+			;;
+		firewalld)
+			if systemctl is-active --quiet firewalld 2>/dev/null; then
+				for sp in $SSHD_PORTS; do
+					run_cmd firewall-cmd --permanent --add-port="${sp}/tcp" || true
+				done
+				for fp in "$LUCI_PORT" "$SSH_FWD_PORT"; do
+					if [[ -n "$ALLOW_FROM" ]]; then
+						IFS=',' read -ra _cidrs <<< "$ALLOW_FROM"
+						for c in "${_cidrs[@]}"; do
+							run_cmd firewall-cmd --permanent --add-rich-rule="rule family='ipv4' source address='$c' port protocol='tcp' port='$fp' accept"
+						done
+					else
+						run_cmd firewall-cmd --permanent --add-port="${fp}/tcp"
+					fi
+				done
+				run_cmd firewall-cmd --reload
+			fi
+			;;
+		iptables)
+			for fp in "$LUCI_PORT" "$SSH_FWD_PORT"; do
+				if [[ -n "$ALLOW_FROM" ]]; then
+					IFS=',' read -ra _cidrs <<< "$ALLOW_FROM"
+					for c in "${_cidrs[@]}"; do
+						run_cmd iptables -C INPUT -p tcp -s "$c" --dport "$fp" -m comment --comment "wrtgate" -j ACCEPT 2>/dev/null || \
+							run_cmd iptables -I INPUT -p tcp -s "$c" --dport "$fp" -m comment --comment "wrtgate" -j ACCEPT
+					done
+				else
+					run_cmd iptables -C INPUT -p tcp --dport "$fp" -m comment --comment "wrtgate" -j ACCEPT 2>/dev/null || \
+						run_cmd iptables -I INPUT -p tcp --dport "$fp" -m comment --comment "wrtgate" -j ACCEPT
+				fi
+			done
+			;;
+		nftables)
+			echo "Detected nftables. Ensure TCP ports $LUCI_PORT and $SSH_FWD_PORT are allowed in your nftables ruleset."
+			;;
+	esac
+}
+
+apply_firewall
+
+# SELinux (RHEL family)
+if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" == "Enforcing" ]]; then
+	if command -v semanage >/dev/null 2>&1; then
+		for fp in "$LUCI_PORT" "$SSH_FWD_PORT"; do
+			run_cmd semanage port -a -t ssh_port_t -p tcp "$fp" 2>/dev/null || \
+				run_cmd semanage port -m -t ssh_port_t -p tcp "$fp" 2>/dev/null || true
+		done
+	else
+		echo "SELinux is Enforcing. Install policycoreutils-python-utils and allow ports $LUCI_PORT, $SSH_FWD_PORT in ssh_port_t."
+	fi
+fi
+
+# fail2ban
+case "$FAIL2BAN_MODE" in
+	show)
+		command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client status sshd || echo "fail2ban not installed"
+		;;
+	ignore=*)
+		_ips="${FAIL2BAN_MODE#ignore=}"
+		if command -v fail2ban-client >/dev/null 2>&1; then
+			IFS=',' read -ra _iplist <<< "$_ips"
+			for ip in "${_iplist[@]}"; do
+				run_cmd fail2ban-client set sshd addignoreip "$ip" || true
+			done
+		fi
+		;;
+esac
+
+t_msg done_title
+echo "WrtGate settings:"
+echo "  VPS user        : $TUNNEL_USER"
+echo "  Remote LuCI port: $LUCI_PORT"
+echo "  Remote SSH port : $SSH_FWD_PORT"
+echo "Verify after router connects:"
+echo "  ss -ltnp | grep -E ':(${LUCI_PORT}|${SSH_FWD_PORT})'"
