@@ -405,7 +405,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
 	exec > >(tee -a "$LOG_FILE") 2>&1
 	TS="$(date +%Y%m%d-%H%M%S)"
 	BDIR="${BACKUP_ROOT}/${TS}"
-	mkdir -p -m 700 "$BDIR"
+	mkdir -p "$BDIR" && chmod 700 "$BDIR"
 	[[ -f "$SSHD_CONFIG" ]] && cp -a "$SSHD_CONFIG" "$BDIR/"
 	[[ -f "$SSHD_DROPIN" ]] && cp -a "$SSHD_DROPIN" "$BDIR/"
 fi
