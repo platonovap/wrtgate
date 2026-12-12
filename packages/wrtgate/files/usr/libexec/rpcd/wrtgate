@@ -75,6 +75,7 @@ EOF
 				json_add_string "vps_host" "$CFG_vps_host"
 				json_add_int "vps_port" "${CFG_vps_port:-22}"
 				json_add_string "vps_user" "$CFG_vps_user"
+				json_add_string "profile" "$CFG_profile"
 				json_add_object "endpoints"
 				json_add_string "luci" "$_luci_url"
 				json_add_string "ssh" "$_ssh_cmd"

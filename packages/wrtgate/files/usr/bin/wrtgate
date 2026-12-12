@@ -190,12 +190,14 @@ cmd_config() {
 	printf 'local_ssh_port=%s\n' "$CFG_local_ssh_port"
 	printf 'remote_bind=%s\n' "$CFG_remote_bind"
 	printf 'host_key_check=%s\n' "$CFG_host_key_check"
+	printf 'profile=%s\n' "$CFG_profile"
 	printf 'keepalive_interval=%s\n' "$CFG_keepalive_interval"
 	printf 'keepalive_count=%s\n' "$CFG_keepalive_count"
 	printf 'connect_timeout=%s\n' "$CFG_connect_timeout"
 	printf 'backoff_min=%s\n' "$CFG_backoff_min"
 	printf 'backoff_max=%s\n' "$CFG_backoff_max"
 	printf 'stable_after=%s\n' "$CFG_stable_after"
+	printf 'ipqos_none=%s\n' "$CFG_ipqos_none"
 	printf 'log_max_kb=%s\n' "$CFG_log_max_kb"
 	printf 'log_level=%s\n' "$CFG_log_level"
 	printf 'log_syslog=%s\n' "$CFG_log_syslog"
@@ -211,10 +213,40 @@ cmd_set() {
 		printf 'Error: %s\n' "$_WRTGATE_LAST_ERR" >&2
 		return 1
 	fi
+	if [ "$_key" = "profile" ] && { [ "$_val" = "mobile" ] || [ "$_val" = "standard" ]; }; then
+		apply_profile "$_val" || { printf 'Error: %s\n' "$_WRTGATE_LAST_ERR" >&2; return 1; }
+		_signal_hup
+		printf '%s (%s)\n' "$(t cli.profile_applied)" "$_val"
+		return 0
+	fi
 	uci set "${WRTGATE_UCI_PKG}.main.${_key}=${_val}"
+	case "$_key" in
+		keepalive_interval|keepalive_count|connect_timeout|backoff_min|backoff_max|stable_after|ipqos_none)
+			[ "$CFG_profile" != "custom" ] && uci set "${WRTGATE_UCI_PKG}.main.profile=custom"
+			;;
+	esac
 	uci commit "$WRTGATE_UCI_PKG"
 	_signal_hup
 	printf '%s\n' "$(t cli.saved)"
+}
+
+cmd_profile() {
+	load_config
+	_p="${1:-show}"
+	case "$_p" in
+		show)
+			printf '%s\n' "$CFG_profile"
+			;;
+		mobile|standard)
+			apply_profile "$_p" || { printf 'Error: %s\n' "$_WRTGATE_LAST_ERR" >&2; return 1; }
+			_signal_hup
+			printf '%s (%s)\n' "$(t cli.profile_applied)" "$_p"
+			;;
+		*)
+			printf 'Usage: wrtgate profile [mobile|standard|show]\n' >&2
+			return 1
+			;;
+	esac
 }
 
 cmd_passwd() {
@@ -273,6 +305,7 @@ Commands:
   log --clear            Clear log file
   config                 Show configuration (password hidden)
   set <key> <value>      Validate and update UCI option
+  profile [mobile|standard|show]  Apply or show connection profile
   passwd                 Set VPS password (writes /etc/wrtgate/secret)
   reset-hostkey          Clear saved VPS host key (TOFU)
   version                Show version
@@ -290,6 +323,7 @@ case "$_cmd" in
 	log)           cmd_log "$@" ;;
 	config)        cmd_config "$@" ;;
 	set)           cmd_set "$@" ;;
+	profile)       cmd_profile "$@" ;;
 	passwd)        cmd_passwd "$@" ;;
 	reset-hostkey) cmd_reset_hostkey "$@" ;;
 	version)       printf '%s\n' "$WRTGATE_VERSION" ;;

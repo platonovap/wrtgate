@@ -172,6 +172,14 @@ else
 	printf 'FAIL: expected connected after HUP, got "%s"\n' "$(get_state)"
 fi
 
+# Scenario C2: SIGUSR1 (interface up) must not tear down a live session
+CALLS_BEFORE="$(cat "$MOCK_STATE/ssh_calls")"
+sleep 6
+kill -USR1 "$SUP_PID"
+sleep 2
+assert_eq "still connected after USR1" "connected" "$(get_state)"
+assert_eq "no reconnect after USR1" "$CALLS_BEFORE" "$(cat "$MOCK_STATE/ssh_calls")"
+
 # Scenario D: CLI status --json does not leak password
 CLI_JSON="$(sh "$CLI_SH" status --json)"
 case "$CLI_JSON" in

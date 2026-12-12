@@ -1,10 +1,10 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wrtgate
-PKG_VERSION:=1.0.2
+PKG_VERSION:=1.0.3
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
-PKGARCH:=all
+LUCI_PKGARCH:=all
 
 LUCI_TITLE:=LuCI support for WrtGate
 LUCI_DEPENDS:=+luci-base +wrtgate

@@ -14,7 +14,7 @@ WRTGATE_UCI_PKG="${WRTGATE_UCI_PKG:-wrtgate}"
 WRTGATE_PROC_NET_TCP="${WRTGATE_PROC_NET_TCP:-/proc/net/tcp}"
 WRTGATE_PROC_NET_TCP6="${WRTGATE_PROC_NET_TCP6:-/proc/net/tcp6}"
 WRTGATE_PROC_UPTIME="${WRTGATE_PROC_UPTIME:-/proc/uptime}"
-WRTGATE_VERSION="${WRTGATE_VERSION:-1.0.2}"
+WRTGATE_VERSION="${WRTGATE_VERSION:-1.0.3}"
 
 _WRTGATE_LOG_WRITES=0
 _WRTGATE_LAST_ERR=""
@@ -47,12 +47,14 @@ load_config() {
 	CFG_local_ssh_port="$(cfg_get local_ssh_port 22)"
 	CFG_remote_bind="$(cfg_get remote_bind 0.0.0.0)"
 	CFG_host_key_check="$(cfg_get host_key_check off)"
+	CFG_profile="$(cfg_get profile mobile)"
 	CFG_keepalive_interval="$(cfg_get keepalive_interval 15)"
-	CFG_keepalive_count="$(cfg_get keepalive_count 2)"
-	CFG_connect_timeout="$(cfg_get connect_timeout 20)"
-	CFG_backoff_min="$(cfg_get backoff_min 15)"
-	CFG_backoff_max="$(cfg_get backoff_max 300)"
+	CFG_keepalive_count="$(cfg_get keepalive_count 5)"
+	CFG_connect_timeout="$(cfg_get connect_timeout 30)"
+	CFG_backoff_min="$(cfg_get backoff_min 5)"
+	CFG_backoff_max="$(cfg_get backoff_max 60)"
 	CFG_stable_after="$(cfg_get stable_after 60)"
+	CFG_ipqos_none="$(cfg_get ipqos_none 1)"
 	CFG_log_max_kb="$(cfg_get log_max_kb 64)"
 	CFG_log_level="$(cfg_get log_level info)"
 	CFG_log_syslog="$(cfg_get log_syslog 0)"
@@ -141,8 +143,14 @@ validate_value() {
 		return 1
 	fi
 	case "$_k" in
-		enabled|use_socks|log_syslog)
+		enabled|use_socks|ipqos_none|log_syslog)
 			[ "$_v" = "0" ] || [ "$_v" = "1" ] || { _WRTGATE_LAST_ERR="$_k must be 0 or 1"; return 1; }
+			;;
+		profile)
+			case "$_v" in
+				mobile|standard|custom) ;;
+				*) _WRTGATE_LAST_ERR="invalid profile"; return 1 ;;
+			esac
 			;;
 		vps_host)
 			[ -z "$_v" ] || _is_host "$_v" || { _WRTGATE_LAST_ERR="invalid vps_host"; return 1; }
@@ -216,12 +224,14 @@ validate_config() {
 	validate_value local_ssh_port "$CFG_local_ssh_port" || return 1
 	validate_value remote_bind "$CFG_remote_bind" || return 1
 	validate_value host_key_check "$CFG_host_key_check" || return 1
+	validate_value profile "$CFG_profile" || return 1
 	validate_value keepalive_interval "$CFG_keepalive_interval" || return 1
 	validate_value keepalive_count "$CFG_keepalive_count" || return 1
 	validate_value connect_timeout "$CFG_connect_timeout" || return 1
 	validate_value backoff_min "$CFG_backoff_min" || return 1
 	validate_value backoff_max "$CFG_backoff_max" || return 1
 	validate_value stable_after "$CFG_stable_after" || return 1
+	validate_value ipqos_none "$CFG_ipqos_none" || return 1
 	validate_value log_max_kb "$CFG_log_max_kb" || return 1
 	validate_value log_level "$CFG_log_level" || return 1
 	validate_value log_syslog "$CFG_log_syslog" || return 1
@@ -416,7 +426,7 @@ classify_error() {
 		return 0
 	fi
 	if [ -r "$_errfile" ]; then
-		if grep -qiE 'Permission denied|Authentication failed|Too many authentication failures' "$_errfile"; then
+		if grep -qiE 'Permission denied(, please try again| \()|Authentication failed|Too many authentication failures' "$_errfile"; then
 			printf 'E_AUTH'
 			return 0
 		fi
@@ -470,6 +480,10 @@ gen_ssh_config() {
 		printf '    ServerAliveCountMax %s\n' "$CFG_keepalive_count"
 		printf '    ConnectTimeout %s\n' "$CFG_connect_timeout"
 		printf '    TCPKeepAlive yes\n'
+		if [ "${CFG_ipqos_none:-1}" = "1" ]; then
+			# Some mobile/carrier networks mishandle the DSCP mark ssh sets by default
+			printf '    IPQoS none\n'
+		fi
 		printf '    ExitOnForwardFailure yes\n'
 		printf '    ClearAllForwardings no\n'
 		printf '    ForwardAgent no\n'
@@ -499,6 +513,37 @@ kill_orphans() {
 				;;
 		esac
 	done
+}
+
+apply_profile() {
+	_prof="$1"
+	case "$_prof" in
+		mobile)
+			uci set "${WRTGATE_UCI_PKG}.main.profile=mobile"
+			uci set "${WRTGATE_UCI_PKG}.main.keepalive_interval=15"
+			uci set "${WRTGATE_UCI_PKG}.main.keepalive_count=5"
+			uci set "${WRTGATE_UCI_PKG}.main.connect_timeout=30"
+			uci set "${WRTGATE_UCI_PKG}.main.backoff_min=5"
+			uci set "${WRTGATE_UCI_PKG}.main.backoff_max=60"
+			uci set "${WRTGATE_UCI_PKG}.main.stable_after=60"
+			uci set "${WRTGATE_UCI_PKG}.main.ipqos_none=1"
+			;;
+		standard)
+			uci set "${WRTGATE_UCI_PKG}.main.profile=standard"
+			uci set "${WRTGATE_UCI_PKG}.main.keepalive_interval=15"
+			uci set "${WRTGATE_UCI_PKG}.main.keepalive_count=2"
+			uci set "${WRTGATE_UCI_PKG}.main.connect_timeout=20"
+			uci set "${WRTGATE_UCI_PKG}.main.backoff_min=15"
+			uci set "${WRTGATE_UCI_PKG}.main.backoff_max=300"
+			uci set "${WRTGATE_UCI_PKG}.main.stable_after=60"
+			uci set "${WRTGATE_UCI_PKG}.main.ipqos_none=0"
+			;;
+		*)
+			_WRTGATE_LAST_ERR="unknown profile: $_prof (expected mobile or standard)"
+			return 1
+			;;
+	esac
+	uci commit "$WRTGATE_UCI_PKG"
 }
 
 # --- i18n for CLI ---
@@ -548,6 +593,7 @@ t() {
 			cli.password_empty)      printf 'Пароль не может быть пустым' ;;
 			cli.password_saved)      printf 'Пароль сохранён' ;;
 			cli.saved)               printf 'Настройки сохранены' ;;
+			cli.profile_applied)     printf 'Профиль применён' ;;
 			cli.hostkey_reset)       printf 'Ключи хоста сброшены' ;;
 			cli.started)             printf 'Сервис запущен' ;;
 			cli.stopped)             printf 'Сервис остановлен' ;;
@@ -588,6 +634,7 @@ t() {
 			cli.password_empty)      printf 'Password cannot be empty' ;;
 			cli.password_saved)      printf 'Password saved' ;;
 			cli.saved)               printf 'Settings saved' ;;
+			cli.profile_applied)     printf 'Profile applied' ;;
 			cli.hostkey_reset)       printf 'Host keys cleared' ;;
 			cli.started)             printf 'Service started' ;;
 			cli.stopped)             printf 'Service stopped' ;;

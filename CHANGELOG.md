@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.3] - 2026-12-12
+
+### Added
+- **Mobile connection profile (`profile = mobile` by default)**: added connection profile presets (`mobile`, `standard`, `custom`) across UCI config, CLI (`wrtgate profile [mobile|standard|show]`, `wrtgate set profile ...`), rpcd `status`, and LuCI Settings/Advanced tabs.
+- **Mobile network optimizations**:
+  - Updated default timings to `keepalive_count=5`, `connect_timeout=30`, `backoff_min=5`, `backoff_max=60` and enabled `IPQoS none` (`ipqos_none=1`) in generated SSH config.
+  - Added fast retry cap (`<= 15s` for the first 12 attempts) on `E_FORWARD`.
+  - Protected live/connecting SSH sessions from `SIGUSR1` (`hotplug ifup`) interruptions in `supervisor.sh`.
+  - Refined `E_AUTH` error matching (`Permission denied(, please try again| \()`) so non-auth permission errors do not halt retries permanently.
+- **VPS stale session reaper (`vps/setup-vps.sh`)**: added `wrtgate-reaper.service` (`/usr/local/sbin/wrtgate-reaper`) to clean up dead sshd tunnel sessions holding forwarded ports after silent mobile link drops, with clean upgrade/uninstall/status support.
+- **Seamless upgrades**: `wrtgate` `postinst` automatically migrates untouched pre-1.0.3 defaults to the `mobile` profile while preserving custom settings, and `install.sh` restarts the active service on upgrade.
+
+### Fixed
+- **Packaging (`Makefile`, `.github/workflows/build.yml`)**: moved `PKGARCH:=all` inside `define Package/wrtgate` and set `LUCI_PKGARCH:=all` in `luci-app-wrtgate` so `.ipk` builds produce architecture-independent `*_all.ipk` packages compatible with `aarch64_cortex-a53`, `x86_64`, and all other OpenWrt targets.
+- **CI/CD build speed (`build.yml`)**: cleared `tmp/.packagedeps` after `make defconfig` to prevent compiling base C dependencies (`libubox`/`rpcd`) for pure-script packages, cutting build time drastically.
+
 ## [1.0.2] - 2026-12-12
 
 ### Added

@@ -49,8 +49,12 @@ _on_hup() {
 }
 
 _on_usr1() {
+	# Hotplug ifup must never tear down a live or actively connecting tunnel
+	if [ "$_cur_state" = "connected" ] || { [ -n "$_SSH_PID" ] && kill -0 "$_SSH_PID" 2>/dev/null; }; then
+		return 0
+	fi
 	_now="$(uptime_s)"
-	_min="${CFG_backoff_min:-15}"
+	_min="${CFG_backoff_min:-5}"
 	if [ $((_now - _LAST_USR1_TS)) -ge "$_min" ]; then
 		_LAST_USR1_TS="$_now"
 		RETRY_NOW=1
@@ -92,7 +96,7 @@ _enforce_min_interval() {
 	if [ "$_LAST_START_TS" -gt 0 ]; then
 		_now="$(uptime_s)"
 		_elapsed=$((_now - _LAST_START_TS))
-		_min="${CFG_backoff_min:-15}"
+		_min="${CFG_backoff_min:-5}"
 		if [ "$_elapsed" -lt "$_min" ]; then
 			_wait_s=$((_min - _elapsed))
 			log_msg DEBUG "Rate-limiting next attempt by ${_wait_s}s"
@@ -103,8 +107,8 @@ _enforce_min_interval() {
 
 _calc_backoff() {
 	_att="$1"
-	_bmin="${CFG_backoff_min:-15}"
-	_bmax="${CFG_backoff_max:-300}"
+	_bmin="${CFG_backoff_min:-5}"
+	_bmax="${CFG_backoff_max:-60}"
 	_delay="$_bmin"
 	_i=1
 	while [ "$_i" -lt "$_att" ]; do
@@ -245,8 +249,15 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		_last_ok="$(date '+%s' 2>/dev/null || printf '0')"
 		_set_state "connected" "" "0" "0" "$_SSH_PID"
 		log_msg INFO "Connected (session #${_sessions})"
-		wait "$_SSH_PID" 2>/dev/null
-		_rc=$?
+		# A trapped signal (USR1 from hotplug ifup) interrupts wait while ssh
+		# is still running: keep waiting unless we were asked to stop/reload.
+		while :; do
+			wait "$_SSH_PID" 2>/dev/null
+			_rc=$?
+			if [ "$STOP_REQ" -eq 1 ] || [ "$RELOAD" -eq 1 ]; then break; fi
+			kill -0 "$_SSH_PID" 2>/dev/null || break
+			RETRY_NOW=0
+		done
 	else
 		if kill -0 "$_SSH_PID" 2>/dev/null; then
 			# Timed out during connecting
@@ -302,6 +313,11 @@ while [ "$STOP_REQ" -eq 0 ]; do
 			fi
 			_attempt=$((_attempt + 1))
 			_delay="$(_calc_backoff "$_attempt")"
+			# Right after a link drop the VPS may still hold the forwarded port
+			# for the dead session. Auth already succeeded, so retry quickly.
+			if [ "$_code" = "E_FORWARD" ] && [ "$_attempt" -le 12 ] && [ "$_delay" -gt 15 ]; then
+				_delay=15
+			fi
 			_retry_at=$(($(uptime_s) + _delay))
 			_set_state "waiting" "$_code" "$_attempt" "$_retry_at" ""
 			log_msg INFO "Retrying in ${_delay}s (attempt #${_attempt})"

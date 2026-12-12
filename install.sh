@@ -415,7 +415,7 @@ do_install() {
 
 	if [ "$NO_START" -eq 0 ] && [ -x "$INIT_SCRIPT" ]; then
 		_en="$(uci -q get wrtgate.main.enabled 2>/dev/null || printf '0')"
-		[ "$_en" = "1" ] && "$INIT_SCRIPT" start >/dev/null 2>&1 || true
+		[ "$_en" = "1" ] && "$INIT_SCRIPT" restart >/dev/null 2>&1 || true
 	fi
 
 	_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null || printf '192.168.1.1')"

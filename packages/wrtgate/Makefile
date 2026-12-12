@@ -1,10 +1,9 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=wrtgate
-PKG_VERSION:=1.0.2
+PKG_VERSION:=1.0.3
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
-PKGARCH:=all
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -12,6 +11,7 @@ define Package/wrtgate
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Reverse SSH tunnel manager with auto-reconnect
+  PKGARCH:=all
   DEPENDS:=+openssh-client +sshpass +socat +jshn +rpcd
 endef
 
@@ -65,8 +65,30 @@ endef
 define Package/wrtgate/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
+	# Migrate pre-1.0.3 config defaults to mobile profile without overwriting custom tuning
+	if [ -f /etc/config/wrtgate ] && command -v uci >/dev/null 2>&1; then
+		_prof="$(uci -q get wrtgate.main.profile || true)"
+		if [ -z "$_prof" ]; then
+			_kc="$(uci -q get wrtgate.main.keepalive_count || printf '2')"
+			_ct="$(uci -q get wrtgate.main.connect_timeout || printf '20')"
+			_bmin="$(uci -q get wrtgate.main.backoff_min || printf '15')"
+			_bmax="$(uci -q get wrtgate.main.backoff_max || printf '300')"
+			if [ "$_kc" = "2" ] && [ "$_ct" = "20" ] && [ "$_bmin" = "15" ] && [ "$_bmax" = "300" ]; then
+				uci set wrtgate.main.profile='mobile'
+				uci set wrtgate.main.keepalive_count='5'
+				uci set wrtgate.main.connect_timeout='30'
+				uci set wrtgate.main.backoff_min='5'
+				uci set wrtgate.main.backoff_max='60'
+			else
+				uci set wrtgate.main.profile='custom'
+			fi
+			[ -n "$(uci -q get wrtgate.main.ipqos_none || true)" ] || uci set wrtgate.main.ipqos_none='1'
+			uci commit wrtgate
+		fi
+	fi
 	/etc/init.d/wrtgate enable >/dev/null 2>&1 || true
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+	[ "$(uci -q get wrtgate.main.enabled 2>/dev/null || printf '0')" = "1" ] && /etc/init.d/wrtgate restart >/dev/null 2>&1 || true
 }
 exit 0
 endef

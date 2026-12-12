@@ -26,6 +26,8 @@ SSHD_CONFIG="/etc/ssh/sshd_config"
 SSHD_DROPIN="/etc/ssh/sshd_config.d/50-wrtgate.conf"
 BACKUP_ROOT="/var/backups/wrtgate-vps"
 LOG_FILE="/var/log/wrtgate-vps-setup.log"
+REAPER_BIN="/usr/local/sbin/wrtgate-reaper"
+REAPER_UNIT="/etc/systemd/system/wrtgate-reaper.service"
 
 usage() {
 	cat << 'EOF'
@@ -263,6 +265,10 @@ do_status() {
 	fi
 	echo "--- Listening ports ---"
 	ss -ltnp 2>/dev/null | grep -E ":(22|${LUCI_PORT}|${SSH_FWD_PORT})\b" || true
+	if [[ -f "$REAPER_UNIT" ]]; then
+		echo "--- Stale session reaper ---"
+		systemctl is-active wrtgate-reaper.service 2>/dev/null || true
+	fi
 	local fw
 	fw="$(detect_firewall)"
 	echo "Firewall: $fw"
@@ -282,6 +288,11 @@ do_uninstall() {
 	detect_os
 	local unit
 	unit="$(detect_sshd_unit)"
+	if [[ -f "$REAPER_UNIT" || -f "$REAPER_BIN" ]]; then
+		run_cmd systemctl disable --now wrtgate-reaper.service 2>/dev/null || true
+		run_cmd rm -f "$REAPER_UNIT" "$REAPER_BIN"
+		run_cmd systemctl daemon-reload 2>/dev/null || true
+	fi
 	if [[ -f "$SSHD_DROPIN" ]]; then
 		run_cmd rm -f "$SSHD_DROPIN"
 	fi
@@ -408,6 +419,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
 	mkdir -p "$BDIR" && chmod 700 "$BDIR"
 	[[ -f "$SSHD_CONFIG" ]] && cp -a "$SSHD_CONFIG" "$BDIR/"
 	[[ -f "$SSHD_DROPIN" ]] && cp -a "$SSHD_DROPIN" "$BDIR/"
+	[[ -f "$REAPER_UNIT" ]] && cp -a "$REAPER_UNIT" "$BDIR/"
 fi
 
 # Create user if requested
@@ -475,6 +487,59 @@ else
 	SSHD_UNIT="$(detect_sshd_unit)"
 	systemctl reload "$SSHD_UNIT"
 fi
+
+# Stale session reaper.
+# OpenSSH (at least up to 10.6) postpones ClientAlive probes while there is
+# activity on forwarded ports, so a dead router session can keep the ports for
+# a long time. Kill it if nothing has arrived from the router for a while.
+install_reaper() {
+	if ! command -v systemctl >/dev/null 2>&1 || ! command -v ss >/dev/null 2>&1; then
+		echo "systemd or ss not found: stale session reaper skipped."
+		return 0
+	fi
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		echo "[dry-run] install $REAPER_BIN and wrtgate-reaper.service"
+		return 0
+	fi
+	cat > "$REAPER_BIN" << 'REAPER'
+#!/bin/sh
+# Usage: wrtgate-reaper <forwarded_port> [max_silence_sec] [second_forwarded_port]
+# max_silence_sec must exceed router keepalive_interval * keepalive_count (default 15 * 5 = 75).
+PORT="$1"
+MAX_MS=$(( ${2:-90} * 1000 ))
+PORT2="${3:-}"
+while sleep 10; do
+	pid="$(ss -ltnpH "sport = :$PORT" | sed -n 's/.*(("sshd[^"]*",pid=\([0-9]*\).*/\1/p' | head -n 1)"
+	[ -n "$pid" ] || continue
+	# The session's own connection to the router (exclude connections on forwarded ports)
+	silent="$(ss -tinpH state established | awk -v p="pid=$pid," -v p1=":$PORT" -v p2="${PORT2:+:$PORT2}" '
+		/^[^ \t]/ { hit = index($0, p) && $3 !~ (p1 "$") && (p2 == "" || $3 !~ (p2 "$")) }
+		hit && match($0, /lastrcv:[0-9]+/) { print substr($0, RSTART + 8, RLENGTH - 8); exit }')"
+	if [ -n "$silent" ] && [ "$silent" -gt "$MAX_MS" ]; then
+		echo "killing stale session pid=$pid (silent for $((silent / 1000))s)"
+		kill "$pid"
+	fi
+done
+REAPER
+	chmod 755 "$REAPER_BIN"
+	cat > "$REAPER_UNIT" << UNIT
+[Unit]
+Description=WrtGate stale tunnel session reaper
+After=network.target
+
+[Service]
+ExecStart=${REAPER_BIN} ${SSH_FWD_PORT} 90 ${LUCI_PORT}
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	systemctl daemon-reload
+	systemctl enable wrtgate-reaper.service
+	systemctl restart wrtgate-reaper.service
+}
+
+install_reaper
 
 # Firewall setup: ALWAYS ensure sshd port is allowed FIRST
 apply_firewall() {

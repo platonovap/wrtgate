@@ -72,13 +72,23 @@ jobs:
               make defconfig >/dev/null
               grep -q "^CONFIG_PACKAGE_wrtgate=m" .config || echo "CONFIG_PACKAGE_wrtgate=m" >> .config
               grep -q "^CONFIG_PACKAGE_luci-app-wrtgate=m" .config || echo "CONFIG_PACKAGE_luci-app-wrtgate=m" >> .config
-              make package/wrtgate/compile V=s
-              make package/luci-app-wrtgate/compile V=s
+              # Prevent compiling base dependencies (libubox/rpcd/etc.) for pure script packages
+              : > tmp/.packagedeps
+              touch tmp/.packageinfo tmp/.packagedeps
+              make -j"$(nproc)" package/wrtgate/compile V=s
+              : > tmp/.packagedeps
+              touch tmp/.packageinfo tmp/.packagedeps
+              make -j"$(nproc)" package/luci-app-wrtgate/compile V=s
               find bin -type f \( -name "wrtgate*.${{ matrix.ext }}" -o -name "luci-app-wrtgate*.${{ matrix.ext }}" \) -exec cp -v {} /out/ \;
             '
           ls -lh out/
-          test -n "$(ls out/wrtgate*.${{ matrix.ext }} 2>/dev/null)" || { echo "Missing wrtgate.${{ matrix.ext }} package!" >&2; exit 1; }
-          test -n "$(ls out/luci-app-wrtgate*.${{ matrix.ext }} 2>/dev/null)" || { echo "Missing luci-app-wrtgate.${{ matrix.ext }} package!" >&2; exit 1; }
+          if [ "${{ matrix.ext }}" = "ipk" ]; then
+            test -n "$(ls out/wrtgate_*_all.ipk 2>/dev/null)" || { echo "Missing wrtgate_*_all.ipk package!" >&2; exit 1; }
+            test -n "$(ls out/luci-app-wrtgate_*_all.ipk 2>/dev/null)" || { echo "Missing luci-app-wrtgate_*_all.ipk package!" >&2; exit 1; }
+          else
+            test -n "$(ls out/wrtgate*.apk 2>/dev/null)" || { echo "Missing wrtgate.apk package!" >&2; exit 1; }
+            test -n "$(ls out/luci-app-wrtgate*.apk 2>/dev/null)" || { echo "Missing luci-app-wrtgate.apk package!" >&2; exit 1; }
+          fi
 
       - name: Upload package artifacts
         uses: actions/upload-artifact@v6

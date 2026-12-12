@@ -57,6 +57,27 @@ var callResetHostkey = rpc.declare({
 	expect: {}
 });
 
+var CONNECTION_PROFILES = {
+	mobile: {
+		keepalive_interval: '15',
+		keepalive_count: '5',
+		connect_timeout: '30',
+		backoff_min: '5',
+		backoff_max: '60',
+		stable_after: '60',
+		ipqos_none: '1'
+	},
+	standard: {
+		keepalive_interval: '15',
+		keepalive_count: '2',
+		connect_timeout: '20',
+		backoff_min: '15',
+		backoff_max: '300',
+		stable_after: '60',
+		ipqos_none: '0'
+	}
+};
+
 function formatDuration(sec, lang) {
 	var s = parseInt(sec, 10) || 0;
 	if (s < 0) s = 0;
@@ -325,6 +346,37 @@ return view.extend({
 		o.default = '2222';
 		o.rmempty = false;
 
+		var oProfile = s.taboption('settings', form.ListValue, 'profile', this.t('field.profile'), this.t('help.profile'));
+		oProfile.value('mobile', this.t('profile.mobile'));
+		oProfile.value('standard', this.t('profile.standard'));
+		oProfile.value('custom', this.t('profile.custom'));
+		oProfile.default = 'mobile';
+		oProfile.rmempty = false;
+		oProfile.onchange = function(ev, section_id, value) {
+			var preset = CONNECTION_PROFILES[value];
+			if (!preset || !self.map)
+				return;
+			Object.keys(preset).forEach(function(key) {
+				var opts = self.map.lookupOption(key, section_id);
+				if (opts && opts[0]) {
+					var el = opts[0].getUIElement(section_id);
+					if (el)
+						el.setValue(preset[key]);
+				}
+			});
+		};
+
+		var markCustomProfile = function(ev, section_id) {
+			if (!self.map)
+				return;
+			var opts = self.map.lookupOption('profile', section_id);
+			if (opts && opts[0]) {
+				var el = opts[0].getUIElement(section_id);
+				if (el && el.getValue() !== 'custom')
+					el.setValue('custom');
+			}
+		};
+
 		var oLang = s.taboption('settings', form.ListValue, 'lang', this.t('field.lang'), this.t('help.lang'));
 		oLang.value('auto', this.t('lang.auto'));
 		oLang.value('en', this.t('lang.en'));
@@ -364,26 +416,37 @@ return view.extend({
 		o = s.taboption('advanced', form.Value, 'keepalive_interval', this.t('field.keepalive_interval'), this.t('help.keepalive_interval'));
 		o.datatype = 'range(5,300)';
 		o.default = '15';
+		o.onchange = markCustomProfile;
 
 		o = s.taboption('advanced', form.Value, 'keepalive_count', this.t('field.keepalive_count'), this.t('help.keepalive_count'));
 		o.datatype = 'range(1,20)';
-		o.default = '2';
+		o.default = '5';
+		o.onchange = markCustomProfile;
 
 		o = s.taboption('advanced', form.Value, 'connect_timeout', this.t('field.connect_timeout'), this.t('help.connect_timeout'));
 		o.datatype = 'range(5,120)';
-		o.default = '20';
+		o.default = '30';
+		o.onchange = markCustomProfile;
 
 		o = s.taboption('advanced', form.Value, 'backoff_min', this.t('field.backoff_min'), this.t('help.backoff_min'));
 		o.datatype = 'range(5,600)';
-		o.default = '15';
+		o.default = '5';
+		o.onchange = markCustomProfile;
 
 		o = s.taboption('advanced', form.Value, 'backoff_max', this.t('field.backoff_max'), this.t('help.backoff_max'));
 		o.datatype = 'range(15,3600)';
-		o.default = '300';
+		o.default = '60';
+		o.onchange = markCustomProfile;
 
 		o = s.taboption('advanced', form.Value, 'stable_after', this.t('field.stable_after'), this.t('help.stable_after'));
 		o.datatype = 'range(10,3600)';
 		o.default = '60';
+		o.onchange = markCustomProfile;
+
+		o = s.taboption('advanced', form.Flag, 'ipqos_none', this.t('field.ipqos_none'), this.t('help.ipqos_none'));
+		o.default = '1';
+		o.rmempty = false;
+		o.onchange = markCustomProfile;
 
 		o = s.taboption('advanced', form.Value, 'log_max_kb', this.t('field.log_max_kb'), this.t('help.log_max_kb'));
 		o.datatype = 'range(16,1024)';

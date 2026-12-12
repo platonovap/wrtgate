@@ -109,6 +109,21 @@ export MOCK_UCI_backoff_max=300
 load_config
 assert_fail "reject backoff_min > backoff_max" validate_config
 
+# Profile defaults & validation
+unset MOCK_UCI_backoff_min MOCK_UCI_backoff_max MOCK_UCI_keepalive_count MOCK_UCI_connect_timeout MOCK_UCI_profile MOCK_UCI_ipqos_none
+load_config
+assert_eq "default profile is mobile" "mobile" "$CFG_profile"
+assert_eq "default keepalive_count is 5" "5" "$CFG_keepalive_count"
+assert_eq "default connect_timeout is 30" "30" "$CFG_connect_timeout"
+assert_eq "default backoff_min is 5" "5" "$CFG_backoff_min"
+assert_eq "default backoff_max is 60" "60" "$CFG_backoff_max"
+assert_eq "default ipqos_none is 1" "1" "$CFG_ipqos_none"
+assert_ok "valid profile mobile" validate_value profile mobile
+assert_ok "valid profile standard" validate_value profile standard
+assert_ok "valid profile custom" validate_value profile custom
+assert_fail "reject invalid profile" validate_value profile invalid
+assert_fail "reject invalid ipqos_none" validate_value ipqos_none 2
+
 # Reset valid config
 export MOCK_UCI_backoff_min=15
 export MOCK_UCI_backoff_max=300
@@ -120,6 +135,9 @@ ERRF="$TMP_TEST_DIR/ssh.err"
 printf 'Permission denied (publickey,password).\n' > "$ERRF"
 assert_eq "classify rc=5" "E_AUTH" "$(classify_error 5 "$ERRF")"
 assert_eq "classify Permission denied" "E_AUTH" "$(classify_error 255 "$ERRF")"
+
+printf 'open: Permission denied\n' > "$ERRF"
+assert_eq "classify non-auth Permission denied" "E_UNKNOWN" "$(classify_error 255 "$ERRF")"
 
 printf '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n' > "$ERRF"
 assert_eq "classify hostkey changed" "E_HOSTKEY" "$(classify_error 255 "$ERRF")"
@@ -161,14 +179,17 @@ CFG_use_socks="1"
 gen_ssh_config
 assert_ok "ssh_config exists" test -f "$WRTGATE_SSH_CONFIG"
 assert_ok "ssh_config has NumberOfPasswordPrompts 1" grep -q "NumberOfPasswordPrompts 1" "$WRTGATE_SSH_CONFIG"
+assert_ok "ssh_config has IPQoS none" grep -q "IPQoS none" "$WRTGATE_SSH_CONFIG"
 assert_ok "ssh_config has ProxyCommand socat" grep -q "ProxyCommand socat - SOCKS5:127.0.0.1:%h:%p,socksport=1085" "$WRTGATE_SSH_CONFIG"
 assert_ok "ssh_config has RemoteForward 8088" grep -q "RemoteForward 0.0.0.0:8088 127.0.0.1:80" "$WRTGATE_SSH_CONFIG"
 
 CFG_host_key_check="tofu"
 CFG_use_socks="0"
+CFG_ipqos_none="0"
 gen_ssh_config
 assert_ok "ssh_config tofu accept-new" grep -q "StrictHostKeyChecking accept-new" "$WRTGATE_SSH_CONFIG"
 assert_fail "ssh_config no_socks omits ProxyCommand" grep -q "ProxyCommand" "$WRTGATE_SSH_CONFIG"
+assert_fail "ssh_config ipqos_none=0 omits IPQoS none" grep -q "IPQoS none" "$WRTGATE_SSH_CONFIG"
 
 # 6. Log rotation
 CFG_log_max_kb=16
