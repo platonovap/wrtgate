@@ -31,8 +31,13 @@ wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install
 ```
 
 ### Вариант 3: Офлайн-установка
-Скачайте `install.sh` и нужный бандл (`wrtgate-bundle-ipk.tar.gz` для 24.x или `wrtgate-bundle-apk.tar.gz` для 25.x) на ПК и скопируйте на роутер:
+Скачайте `install.sh` и нужные пакеты (`wrtgate_<ver>-r1_all.ipk` + `luci-app-wrtgate_<ver>-r1_all.ipk` или `wrtgate-bundle-ipk.tar.gz` для 24.x; `wrtgate-bundle-apk.tar.gz` для 25.x) на ПК и скопируйте на роутер:
 ```sh
+# OpenWrt 24.x (напрямую из .ipk)
+scp wrtgate_1.0.3-r1_all.ipk luci-app-wrtgate_1.0.3-r1_all.ipk install.sh root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 'sh /tmp/install.sh --local /tmp/wrtgate_1.0.3-r1_all.ipk'
+
+# OpenWrt 25.x (или бандл .tar.gz)
 scp wrtgate-bundle-apk.tar.gz install.sh root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 'sh /tmp/install.sh --local /tmp/wrtgate-bundle-apk.tar.gz'
 ```

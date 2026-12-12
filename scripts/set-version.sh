@@ -30,4 +30,9 @@ if [ -f "$COMMON_SH" ]; then
 	sed -i "s/^WRTGATE_VERSION=\"\${WRTGATE_VERSION:-.*}\"/WRTGATE_VERSION=\"\${WRTGATE_VERSION:-${VER}}\"/" "$COMMON_SH"
 fi
 
+INSTALL_SH="$REPO_DIR/install.sh"
+if [ -f "$INSTALL_SH" ]; then
+	sed -i "s/^WRTGATE_DEFAULT_VERSION=\"\${WRTGATE_DEFAULT_VERSION:-.*}\"/WRTGATE_DEFAULT_VERSION=\"\${WRTGATE_DEFAULT_VERSION:-${VER}}\"/" "$INSTALL_SH"
+fi
+
 printf 'Version set to %s\n' "$VER"

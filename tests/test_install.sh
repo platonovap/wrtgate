@@ -103,6 +103,53 @@ assert_ok "install --no-update --no-deps" sh "$INSTALL_SH" install --local "$BUN
 assert_ok "opkg used --nodeps" grep -q "install --nodeps .*wrtgate_0.1.0_all.ipk" "$MOCK_STATE/opkg.log"
 assert_ok "opkg update not called" sh -c "! grep -q '^update' '$MOCK_STATE/opkg.log'"
 
+# 2b. Local install directly from .ipk (with companion luci-app-wrtgate .ipk)
+IPK_DIR="$TMP_TEST_DIR/ipk_dir"
+mkdir -p "$IPK_DIR"
+printf 'fake core 1.0.3\n' > "$IPK_DIR/wrtgate_1.0.3-r1_all.ipk"
+printf 'fake luci 1.0.3\n' > "$IPK_DIR/luci-app-wrtgate_1.0.3-r1_all.ipk"
+: > "$MOCK_STATE/opkg.log"
+assert_ok "install --local .ipk" sh "$INSTALL_SH" install --local "$IPK_DIR/wrtgate_1.0.3-r1_all.ipk" --no-update --no-migrate --yes --no-start --lang en >/dev/null 2>&1
+assert_ok "opkg installed local wrtgate .ipk" grep -q "install .*wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
+assert_ok "opkg installed companion luci .ipk" grep -q "install .*luci-app-wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
+
+# 2c. Online install on OpenWrt 24 downloads .ipk directly (not wrtgate-bundle-ipk.tar.gz)
+cat << EOF > "$MOCK_BIN/uclient-fetch"
+#!/bin/sh
+_out=""
+_url=""
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+		-O) shift; _out="\$1" ;;
+		-q|-T) [ "\$1" = "-T" ] && shift ;;
+		http*) _url="\$1" ;;
+	esac
+	shift
+done
+printf '%s\n' "\$_url" >> "$MOCK_STATE/dl.log"
+case "\$_url" in
+	*/releases/latest)
+		printf '<a href="/platonovap/wrtgate/releases/tag/v1.0.3">v1.0.3</a>\n' > "\$_out"
+		;;
+	*.ipk)
+		printf 'fake downloaded ipk\n' > "\$_out"
+		;;
+	*)
+		exit 1
+		;;
+esac
+EOF
+chmod +x "$MOCK_BIN/uclient-fetch"
+: > "$MOCK_STATE/opkg.log"
+: > "$MOCK_STATE/dl.log"
+assert_ok "online opkg install" sh "$INSTALL_SH" install --no-update --no-migrate --yes --no-start --lang en >/dev/null 2>&1
+assert_ok "downloaded wrtgate_1.0.3-r1_all.ipk" grep -q "/releases/download/v1.0.3/wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/dl.log"
+assert_ok "downloaded luci-app-wrtgate_1.0.3-r1_all.ipk" grep -q "/releases/download/v1.0.3/luci-app-wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/dl.log"
+assert_ok "did not download wrtgate-bundle-ipk.tar.gz" sh -c "! grep -q 'wrtgate-bundle-ipk.tar.gz' '$MOCK_STATE/dl.log'"
+assert_ok "opkg installed downloaded wrtgate .ipk" grep -q "install .*wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
+assert_ok "opkg installed downloaded luci .ipk" grep -q "install .*luci-app-wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
+rm -f "$MOCK_BIN/uclient-fetch"
+
 # 3. Uninstall --purge --yes (idempotent)
 assert_ok "uninstall --purge" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
 assert_ok "opkg removed wrtgate" grep -q "remove luci-app-wrtgate wrtgate" "$MOCK_STATE/opkg.log"

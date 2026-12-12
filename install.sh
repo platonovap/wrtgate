@@ -5,6 +5,7 @@ set -u
 
 REPO="${REPO:-platonovap/wrtgate}"
 WRTGATE_VERSION="${WRTGATE_VERSION:-latest}"
+WRTGATE_DEFAULT_VERSION="${WRTGATE_DEFAULT_VERSION:-1.0.3}"
 GITHUB_MIRROR="${GITHUB_MIRROR:-}"
 PROXY="${PROXY:-${https_proxy:-${HTTPS_PROXY:-}}}"
 LOCAL_BUNDLE=""
@@ -73,7 +74,7 @@ Usage: sh install.sh [install|upgrade|uninstall|status] [options]
   --version <vX.Y.Z|latest>   Release version (default: latest)
   --mirror <url>              GitHub mirror URL (env: GITHUB_MIRROR)
   --proxy <url>               HTTP/SOCKS proxy (env: PROXY)
-  --local <file.tar.gz>       Offline install from local bundle
+  --local <path>              Offline install from .ipk/.apk, .tar.gz bundle, or dir
   --lang en|ru                Installer language (default: from $LANG)
   --no-migrate                Skip migration from /root/tunnel.*
   --no-start                  Do not start service after install
@@ -113,9 +114,11 @@ msg() {
 			err_pkgmgr)     printf 'Ошибка: не найден менеджер пакетов apk или opkg.\n' >&2 ;;
 			step_idx)       printf '[1/5] Обновление индексов пакетов (%s)...\n' "$1" ;;
 			err_idx)        printf 'Ошибка: не удалось обновить индексы пакетов. Если GitHub/feeds заблокированы, укажите --proxy.\n' >&2 ;;
-			step_dl)        printf '[2/5] Загрузка бандла %s...\n' "$1" ;;
-			err_dl)         printf 'Ошибка: не удалось скачать бандл. Попробуйте --mirror, --proxy или --local.\n' >&2 ;;
+			step_dl)        printf '[2/5] Загрузка %s...\n' "$1" ;;
+			err_dl)         printf 'Ошибка: не удалось скачать %s. Попробуйте --mirror, --proxy или --local.\n' "$1" >&2 ;;
 			step_inst)      printf '[3/5] Установка пакетов WrtGate...\n' ;;
+			err_inst)       printf 'Ошибка: не удалось установить пакет %s.\n' "$1" >&2 ;;
+			err_nopkg)      printf 'Ошибка: не найдены файлы пакетов для установки.\n' >&2 ;;
 			warn_nodeps)    printf 'Предупреждение: установка с --no-deps; отсутствуют пакеты:%s\n' "$1" >&2 ;;
 			step_mig)       printf '[4/5] Проверка миграции со старого tunnel.sh...\n' ;;
 			migrated)       printf 'Миграция из /root/tunnel.* выполнена (старые файлы переименованы в *.migrated).\n' ;;
@@ -135,9 +138,11 @@ msg() {
 			err_pkgmgr)     printf 'Error: neither apk nor opkg found.\n' >&2 ;;
 			step_idx)       printf '[1/5] Updating package indexes (%s)...\n' "$1" ;;
 			err_idx)        printf 'Error: failed to update package indexes. Try --proxy if feeds are unreachable.\n' >&2 ;;
-			step_dl)        printf '[2/5] Downloading bundle %s...\n' "$1" ;;
-			err_dl)         printf 'Error: failed to download bundle. Try --mirror, --proxy, or --local.\n' >&2 ;;
+			step_dl)        printf '[2/5] Downloading %s...\n' "$1" ;;
+			err_dl)         printf 'Error: failed to download %s. Try --mirror, --proxy, or --local.\n' "$1" >&2 ;;
 			step_inst)      printf '[3/5] Installing WrtGate packages...\n' ;;
+			err_inst)       printf 'Error: failed to install package %s.\n' "$1" >&2 ;;
+			err_nopkg)      printf 'Error: no package files found to install.\n' >&2 ;;
 			warn_nodeps)    printf 'Warning: installed with --no-deps; missing packages:%s\n' "$1" >&2 ;;
 			step_mig)       printf '[4/5] Checking migration from legacy tunnel.sh...\n' ;;
 			migrated)       printf 'Migrated settings from /root/tunnel.* (old files renamed to *.migrated).\n' ;;
@@ -245,17 +250,73 @@ download_file() {
 build_download_url() {
 	_base="$1"
 	_asset="$2"
+	_ver_override="${3:-$WRTGATE_VERSION}"
 	_base="${_base%/}"
-	if [ "$WRTGATE_VERSION" = "latest" ]; then
+	if [ "$_ver_override" = "latest" ]; then
 		printf '%s/%s/releases/latest/download/%s' "$_base" "$REPO" "$_asset"
 	else
-		_tag="$WRTGATE_VERSION"
+		_tag="$_ver_override"
 		case "$_tag" in
 			v*) ;;
 			*) _tag="v$_tag" ;;
 		esac
 		printf '%s/%s/releases/download/%s/%s' "$_base" "$REPO" "$_tag" "$_asset"
 	fi
+}
+
+download_asset() {
+	_a_name="$1"
+	_a_dest="$2"
+	_a_ver="${3:-$WRTGATE_VERSION}"
+	if [ -n "$GITHUB_MIRROR" ]; then
+		_url="$(build_download_url "$GITHUB_MIRROR" "$_a_name" "$_a_ver")"
+		download_file "$_url" "$_a_dest" && return 0
+	fi
+	_url="$(build_download_url "https://github.com" "$_a_name" "$_a_ver")"
+	download_file "$_url" "$_a_dest" && return 0
+	return 1
+}
+
+extract_ver_from_file() {
+	_ev_file="$1"
+	[ -r "$_ev_file" ] || return 1
+	_ev_v="$(sed -n 's|.*/releases/tag/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[0-9A-Za-z.-]*\)["'\''&?# <].*|\1|p' "$_ev_file" | head -n 1)"
+	if [ -z "$_ev_v" ]; then
+		_ev_v="$(sed -n 's|.*/releases/expanded_assets/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[0-9A-Za-z.-]*\)["'\''&?# <].*|\1|p' "$_ev_file" | head -n 1)"
+	fi
+	if [ -z "$_ev_v" ]; then
+		_ev_v="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[0-9A-Za-z.-]*\)".*/\1/p' "$_ev_file" | head -n 1)"
+	fi
+	case "$_ev_v" in
+		[0-9]*.[0-9]*.[0-9]*)
+			printf '%s' "$_ev_v"
+			return 0
+			;;
+	esac
+	return 1
+}
+
+resolve_release_version() {
+	_rv_tmp="$1"
+	if [ "$WRTGATE_VERSION" != "latest" ]; then
+		printf '%s' "${WRTGATE_VERSION#v}"
+		return 0
+	fi
+	if [ -n "$GITHUB_MIRROR" ]; then
+		if download_file "${GITHUB_MIRROR%/}/${REPO}/releases/latest" "$_rv_tmp"; then
+			extract_ver_from_file "$_rv_tmp" && return 0
+		fi
+	fi
+	if download_file "https://github.com/${REPO}/releases/latest" "$_rv_tmp"; then
+		extract_ver_from_file "$_rv_tmp" && return 0
+	fi
+	if [ -z "$GITHUB_MIRROR" ]; then
+		if download_file "https://api.github.com/repos/${REPO}/releases/latest" "$_rv_tmp"; then
+			extract_ver_from_file "$_rv_tmp" && return 0
+		fi
+	fi
+	printf '%s' "$WRTGATE_DEFAULT_VERSION"
+	return 0
 }
 
 migrate_legacy() {
@@ -330,9 +391,6 @@ migrate_legacy() {
 do_install() {
 	check_env
 	_pm="$(detect_pkgmgr)" || { msg err_pkgmgr; exit 1; }
-	_fmt="ipk"
-	[ "$_pm" = "apk" ] && _fmt="apk"
-	_asset="wrtgate-bundle-${_fmt}.tar.gz"
 
 	# Record missing deps before installation
 	_missing_deps=""
@@ -355,45 +413,104 @@ do_install() {
 	mkdir -p "$_workdir"
 	trap 'rm -rf "$_workdir"' EXIT INT TERM
 
-	_bundle_path="$_workdir/$_asset"
 	if [ -n "$LOCAL_BUNDLE" ]; then
-		[ -f "$LOCAL_BUNDLE" ] || { printf 'File not found: %s\n' "$LOCAL_BUNDLE" >&2; exit 1; }
-		cp -f "$LOCAL_BUNDLE" "$_bundle_path"
+		if [ -d "$LOCAL_BUNDLE" ]; then
+			if [ "$_pm" = "apk" ]; then
+				for _lf in "$LOCAL_BUNDLE"/wrtgate-*.apk "$LOCAL_BUNDLE"/luci-app-wrtgate-*.apk; do
+					[ -f "$_lf" ] && cp -f "$_lf" "$_workdir/"
+				done
+			else
+				for _lf in "$LOCAL_BUNDLE"/wrtgate_*.ipk "$LOCAL_BUNDLE"/luci-app-wrtgate_*.ipk; do
+					[ -f "$_lf" ] && cp -f "$_lf" "$_workdir/"
+				done
+			fi
+		elif [ -f "$LOCAL_BUNDLE" ]; then
+			case "$LOCAL_BUNDLE" in
+				*.ipk)
+					cp -f "$LOCAL_BUNDLE" "$_workdir/"
+					_lb_dir="$(dirname -- "$LOCAL_BUNDLE")"
+					_lb_base="${LOCAL_BUNDLE##*/}"
+					case "$_lb_base" in
+						wrtgate_*)
+							_companion="${_lb_dir}/luci-app-wrtgate_${_lb_base#wrtgate_}"
+							[ -f "$_companion" ] && cp -f "$_companion" "$_workdir/"
+							;;
+						luci-app-wrtgate_*)
+							_companion="${_lb_dir}/wrtgate_${_lb_base#luci-app-wrtgate_}"
+							[ -f "$_companion" ] && cp -f "$_companion" "$_workdir/"
+							;;
+					esac
+					;;
+				*.apk)
+					cp -f "$LOCAL_BUNDLE" "$_workdir/"
+					_lb_dir="$(dirname -- "$LOCAL_BUNDLE")"
+					_lb_base="${LOCAL_BUNDLE##*/}"
+					case "$_lb_base" in
+						wrtgate-*)
+							_companion="${_lb_dir}/luci-app-wrtgate-${_lb_base#wrtgate-}"
+							[ -f "$_companion" ] && cp -f "$_companion" "$_workdir/"
+							;;
+						luci-app-wrtgate-*)
+							_companion="${_lb_dir}/wrtgate-${_lb_base#luci-app-wrtgate-}"
+							[ -f "$_companion" ] && cp -f "$_companion" "$_workdir/"
+							;;
+					esac
+					;;
+				*)
+					tar -xzf "$LOCAL_BUNDLE" -C "$_workdir" || { msg err_nopkg; exit 1; }
+					;;
+			esac
+		else
+			printf 'File or directory not found: %s\n' "$LOCAL_BUNDLE" >&2
+			exit 1
+		fi
+	elif [ "$_pm" = "opkg" ]; then
+		_rel_ver="$(resolve_release_version "$_workdir/latest.html")"
+		_ipk_core="wrtgate_${_rel_ver}-r1_all.ipk"
+		_ipk_luci="luci-app-wrtgate_${_rel_ver}-r1_all.ipk"
+		msg step_dl "$_ipk_core"
+		if download_asset "$_ipk_core" "$_workdir/$_ipk_core" "$_rel_ver"; then
+			msg step_dl "$_ipk_luci"
+			if ! download_asset "$_ipk_luci" "$_workdir/$_ipk_luci" "$_rel_ver"; then
+				msg err_dl "$_ipk_luci"
+				exit 1
+			fi
+		else
+			msg err_dl "$_ipk_core"
+			exit 1
+		fi
 	else
+		_asset="wrtgate-bundle-apk.tar.gz"
+		_bundle_path="$_workdir/$_asset"
 		msg step_dl "$_asset"
-		_dl_ok=0
-		if [ -n "$GITHUB_MIRROR" ]; then
-			_url="$(build_download_url "$GITHUB_MIRROR" "$_asset")"
-			download_file "$_url" "$_bundle_path" && _dl_ok=1
-		fi
-		if [ "$_dl_ok" -eq 0 ]; then
-			_url="$(build_download_url "https://github.com" "$_asset")"
-			download_file "$_url" "$_bundle_path" && _dl_ok=1
-		fi
-		[ "$_dl_ok" -eq 1 ] || { msg err_dl; exit 1; }
+		download_asset "$_asset" "$_bundle_path" || { msg err_dl "$_asset"; exit 1; }
+		tar -xzf "$_bundle_path" -C "$_workdir" || { msg err_nopkg; exit 1; }
 	fi
 
 	msg step_inst
-	tar -xzf "$_bundle_path" -C "$_workdir"
+	_inst_count=0
 	if [ "$_pm" = "apk" ]; then
 		for _f in "$_workdir"/wrtgate-*.apk "$_workdir"/luci-app-wrtgate-*.apk; do
 			[ -f "$_f" ] || continue
+			_inst_count=$((_inst_count + 1))
 			if [ "$NO_DEPS" -eq 1 ]; then
-				apk add --allow-untrusted --no-network --force-broken-world "$_f"
+				apk add --allow-untrusted --no-network --force-broken-world "$_f" || { msg err_inst "${_f##*/}"; exit 1; }
 			else
-				apk add --allow-untrusted "$_f"
+				apk add --allow-untrusted "$_f" || { msg err_inst "${_f##*/}"; exit 1; }
 			fi
 		done
 	else
 		for _f in "$_workdir"/wrtgate_*.ipk "$_workdir"/luci-app-wrtgate_*.ipk; do
 			[ -f "$_f" ] || continue
+			_inst_count=$((_inst_count + 1))
 			if [ "$NO_DEPS" -eq 1 ]; then
-				opkg install --nodeps "$_f"
+				opkg install --nodeps "$_f" || { msg err_inst "${_f##*/}"; exit 1; }
 			else
-				opkg install "$_f"
+				opkg install "$_f" || { msg err_inst "${_f##*/}"; exit 1; }
 			fi
 		done
 	fi
+	[ "$_inst_count" -gt 0 ] || { msg err_nopkg; exit 1; }
 
 	if [ "$NO_DEPS" -eq 1 ]; then
 		[ -n "$_missing_deps" ] && msg warn_nodeps "$_missing_deps"
