@@ -37,6 +37,20 @@ scp wrtgate-bundle-apk.tar.gz install.sh root@192.168.1.1:/tmp/
 ssh root@192.168.1.1 'sh /tmp/install.sh --local /tmp/wrtgate-bundle-apk.tar.gz'
 ```
 
+### Option 4: Skip `opkg update` / `apk update` and Dependencies
+If package indexes are already up to date, OpenWrt feeds are unreachable, or dependencies are pre-installed, pass `--no-update` and/or `--no-deps`:
+```sh
+# Skip package index update
+wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install.sh | sh -s -- --no-update
+
+# Skip index update and dependency installation
+wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install.sh | sh -s -- --no-update --no-deps
+
+# Combined with a local bundle
+sh /tmp/install.sh --local /tmp/wrtgate-bundle-ipk.tar.gz --no-update --no-deps
+```
+> **Note:** When installed with `--no-deps`, the LuCI UI will warn you if any required runtime dependencies (`openssh-client`, `sshpass`, `socat`) are missing.
+
 ## Migration from Legacy `ssh.sh` / `/root/tunnel.sh`
 
 By default, `install.sh` detects `/root/tunnel.conf` and `/root/tunnel.sh`:

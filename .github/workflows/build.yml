@@ -70,11 +70,15 @@ jobs:
               cp -a /src/packages/luci-app-wrtgate/. package/luci-app-wrtgate/
               printf "CONFIG_PACKAGE_wrtgate=m\nCONFIG_PACKAGE_luci-app-wrtgate=m\n" > .config
               make defconfig >/dev/null
+              grep -q "^CONFIG_PACKAGE_wrtgate=m" .config || echo "CONFIG_PACKAGE_wrtgate=m" >> .config
+              grep -q "^CONFIG_PACKAGE_luci-app-wrtgate=m" .config || echo "CONFIG_PACKAGE_luci-app-wrtgate=m" >> .config
               make package/wrtgate/compile V=s
               make package/luci-app-wrtgate/compile V=s
               find bin -type f \( -name "wrtgate*.${{ matrix.ext }}" -o -name "luci-app-wrtgate*.${{ matrix.ext }}" \) -exec cp -v {} /out/ \;
             '
-          test -n "$(ls -A out 2>/dev/null)" || { echo "No .${{ matrix.ext }} packages built!" >&2; exit 1; }
+          ls -lh out/
+          test -n "$(ls out/wrtgate*.${{ matrix.ext }} 2>/dev/null)" || { echo "Missing wrtgate.${{ matrix.ext }} package!" >&2; exit 1; }
+          test -n "$(ls out/luci-app-wrtgate*.${{ matrix.ext }} 2>/dev/null)" || { echo "Missing luci-app-wrtgate.${{ matrix.ext }} package!" >&2; exit 1; }
 
       - name: Upload package artifacts
         uses: actions/upload-artifact@v6

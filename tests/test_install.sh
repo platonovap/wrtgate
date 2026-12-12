@@ -97,7 +97,13 @@ assert_ok "tunnel.conf renamed to .migrated" test -f "$ROOT_MOCK/root/tunnel.con
 assert_ok "tunnel.sh renamed to .migrated" test -f "$ROOT_MOCK/root/tunnel.sh.migrated"
 assert_ok "rc.local cleaned" sh -c "! grep -q 'tunnel\.sh' '$ROOT_MOCK/etc/rc.local'"
 
-# 2. Uninstall --purge --yes (idempotent)
+# 2. Local install with --no-update --no-deps
+: > "$MOCK_STATE/opkg.log"
+assert_ok "install --no-update --no-deps" sh "$INSTALL_SH" install --local "$BUNDLE_TGZ" --no-update --no-deps --no-migrate --yes --no-start --lang en >/dev/null 2>&1
+assert_ok "opkg used --nodeps" grep -q "install --nodeps .*wrtgate_0.1.0_all.ipk" "$MOCK_STATE/opkg.log"
+assert_ok "opkg update not called" sh -c "! grep -q '^update' '$MOCK_STATE/opkg.log'"
+
+# 3. Uninstall --purge --yes (idempotent)
 assert_ok "uninstall --purge" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
 assert_ok "opkg removed wrtgate" grep -q "remove luci-app-wrtgate wrtgate" "$MOCK_STATE/opkg.log"
 assert_ok "etc/wrtgate purged" test ! -d "$ROOT_MOCK/etc/wrtgate"

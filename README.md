@@ -23,6 +23,10 @@ curl -fsSL https://github.com/platonovap/wrtgate/releases/latest/download/setup-
 ```sh
 wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install.sh | sh
 ```
+Or skip `opkg update`/`apk update` and dependency installation:
+```sh
+wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install.sh | sh -s -- --no-update --no-deps
+```
 Then open LuCI: **Services → WrtGate** (`http://<router-ip>/cgi-bin/luci/admin/services/wrtgate`).
 
 ## Documentation

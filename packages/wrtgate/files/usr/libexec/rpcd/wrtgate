@@ -80,6 +80,17 @@ EOF
 				json_add_string "ssh" "$_ssh_cmd"
 				json_close_object
 				json_add_string "version" "$WRTGATE_VERSION"
+				json_add_array "missing_deps"
+				if [ ! -x "${WRTGATE_SSH_OPENSSH_BIN:-/usr/libexec/ssh-openssh}" ] && { ! command -v ssh >/dev/null 2>&1 || ssh -V 2>&1 | grep -qi dropbear; }; then
+					json_add_string "" "openssh-client"
+				fi
+				if ! command -v sshpass >/dev/null 2>&1; then
+					json_add_string "" "sshpass"
+				fi
+				if ! command -v socat >/dev/null 2>&1; then
+					json_add_string "" "socat"
+				fi
+				json_close_array
 				json_dump
 				;;
 			get_log)
@@ -133,12 +144,18 @@ EOF
 							exit 0
 							;;
 					esac
-					(
+					if ! (
 						umask 077
 						mkdir -p "$WRTGATE_DIR" && chmod 700 "$WRTGATE_DIR"
 						_tmp="${WRTGATE_SECRET_FILE}.tmp.$$"
 						printf '%s\n' "$_pw" > "$_tmp" && chmod 600 "$_tmp" && mv -f "$_tmp" "$WRTGATE_SECRET_FILE"
-					)
+					); then
+						json_init
+						json_add_boolean "ok" 0
+						json_add_string "error" "failed to write secret file"
+						json_dump
+						exit 0
+					fi
 					load_config
 					log_msg INFO "VPS password updated"
 					_signal_hup
@@ -187,6 +204,17 @@ EOF
 			version)
 				json_init
 				json_add_string "version" "$WRTGATE_VERSION"
+				json_add_array "missing_deps"
+				if [ ! -x "${WRTGATE_SSH_OPENSSH_BIN:-/usr/libexec/ssh-openssh}" ] && { ! command -v ssh >/dev/null 2>&1 || ssh -V 2>&1 | grep -qi dropbear; }; then
+					json_add_string "" "openssh-client"
+				fi
+				if ! command -v sshpass >/dev/null 2>&1; then
+					json_add_string "" "sshpass"
+				fi
+				if ! command -v socat >/dev/null 2>&1; then
+					json_add_string "" "socat"
+				fi
+				json_close_array
 				json_dump
 				;;
 			*)

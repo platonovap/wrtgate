@@ -12,7 +12,7 @@ mkdir -p "$OUT_DIR"
 if [ -n "$IPK_DIR" ] && [ -d "$IPK_DIR" ]; then
 	_tmp_ipk="$OUT_DIR/.bundle-ipk.$$"
 	mkdir -p "$_tmp_ipk"
-	find "$IPK_DIR" -type f \( -name 'wrtgate_*.ipk' -o -name 'luci-app-wrtgate_*.ipk' \) -exec cp -f {} "$_tmp_ipk/" \;
+	find "$IPK_DIR" -type f \( -name 'wrtgate*.ipk' -o -name 'luci-app-wrtgate*.ipk' \) -exec cp -f {} "$_tmp_ipk/" \;
 	if [ -n "$(ls -A "$_tmp_ipk" 2>/dev/null)" ]; then
 		tar -czf "$OUT_DIR/wrtgate-bundle-ipk.tar.gz" -C "$_tmp_ipk" .
 		cp -f "$_tmp_ipk"/*.ipk "$OUT_DIR/"

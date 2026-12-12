@@ -159,6 +159,10 @@ case "$OUT_ST" in
 	*'"has_password":true'*) PASS=$((PASS + 1)) ;;
 	*) FAIL=$((FAIL + 1)); printf 'FAIL: status missing has_password:true: %s\n' "$OUT_ST" ;;
 esac
+case "$OUT_ST" in
+	*'"missing_deps":['*) PASS=$((PASS + 1)) ;;
+	*) FAIL=$((FAIL + 1)); printf 'FAIL: status missing missing_deps array: %s\n' "$OUT_ST" ;;
+esac
 
 # 4. get_log & clear_log
 printf '2026-12-06 10:00:00 [INFO] line1\n2026-12-06 10:00:01 [INFO] line2\n' > "$WRTGATE_LOG_FILE"

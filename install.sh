@@ -12,6 +12,8 @@ ACTION="install"
 OPT_LANG=""
 NO_MIGRATE=0
 NO_START=0
+NO_UPDATE=0
+NO_DEPS=0
 OPT_YES=0
 OPT_FORCE=0
 OPT_PURGE=0
@@ -59,6 +61,8 @@ while [ $# -gt 0 ]; do
 			;;
 		--no-migrate) NO_MIGRATE=1 ;;
 		--no-start)   NO_START=1 ;;
+		--no-update)  NO_UPDATE=1 ;;
+		--no-deps)    NO_DEPS=1 ;;
 		--yes|-y)     OPT_YES=1 ;;
 		--force)      OPT_FORCE=1 ;;
 		--purge)      OPT_PURGE=1 ;;
@@ -73,6 +77,8 @@ Usage: sh install.sh [install|upgrade|uninstall|status] [options]
   --lang en|ru                Installer language (default: from $LANG)
   --no-migrate                Skip migration from /root/tunnel.*
   --no-start                  Do not start service after install
+  --no-update                 Skip opkg/apk package index update
+  --no-deps                   Install WrtGate without installing dependencies
   --yes, -y                   Skip confirmation prompts
   --force                     Bypass OpenWrt version check
   --purge                     (uninstall) Remove config, secret, known_hosts, logs
@@ -110,6 +116,7 @@ msg() {
 			step_dl)        printf '[2/5] Загрузка бандла %s...\n' "$1" ;;
 			err_dl)         printf 'Ошибка: не удалось скачать бандл. Попробуйте --mirror, --proxy или --local.\n' >&2 ;;
 			step_inst)      printf '[3/5] Установка пакетов WrtGate...\n' ;;
+			warn_nodeps)    printf 'Предупреждение: установка с --no-deps; отсутствуют пакеты:%s\n' "$1" >&2 ;;
 			step_mig)       printf '[4/5] Проверка миграции со старого tunnel.sh...\n' ;;
 			migrated)       printf 'Миграция из /root/tunnel.* выполнена (старые файлы переименованы в *.migrated).\n' ;;
 			step_fin)       printf '[5/5] Финализация и очистка кеша LuCI...\n' ;;
@@ -131,6 +138,7 @@ msg() {
 			step_dl)        printf '[2/5] Downloading bundle %s...\n' "$1" ;;
 			err_dl)         printf 'Error: failed to download bundle. Try --mirror, --proxy, or --local.\n' >&2 ;;
 			step_inst)      printf '[3/5] Installing WrtGate packages...\n' ;;
+			warn_nodeps)    printf 'Warning: installed with --no-deps; missing packages:%s\n' "$1" >&2 ;;
 			step_mig)       printf '[4/5] Checking migration from legacy tunnel.sh...\n' ;;
 			migrated)       printf 'Migrated settings from /root/tunnel.* (old files renamed to *.migrated).\n' ;;
 			step_fin)       printf '[5/5] Finalizing and clearing LuCI cache...\n' ;;
@@ -334,7 +342,7 @@ do_install() {
 		fi
 	done
 
-	if [ -z "$LOCAL_BUNDLE" ]; then
+	if [ -z "$LOCAL_BUNDLE" ] && [ "$NO_UPDATE" -eq 0 ]; then
 		msg step_idx "$_pm"
 		if [ "$_pm" = "apk" ]; then
 			apk update || { msg err_idx; exit 1; }
@@ -369,15 +377,27 @@ do_install() {
 	tar -xzf "$_bundle_path" -C "$_workdir"
 	if [ "$_pm" = "apk" ]; then
 		for _f in "$_workdir"/wrtgate-*.apk "$_workdir"/luci-app-wrtgate-*.apk; do
-			[ -f "$_f" ] && apk add --allow-untrusted "$_f"
+			[ -f "$_f" ] || continue
+			if [ "$NO_DEPS" -eq 1 ]; then
+				apk add --allow-untrusted --no-network --force-broken-world "$_f"
+			else
+				apk add --allow-untrusted "$_f"
+			fi
 		done
 	else
 		for _f in "$_workdir"/wrtgate_*.ipk "$_workdir"/luci-app-wrtgate_*.ipk; do
-			[ -f "$_f" ] && opkg install "$_f"
+			[ -f "$_f" ] || continue
+			if [ "$NO_DEPS" -eq 1 ]; then
+				opkg install --nodeps "$_f"
+			else
+				opkg install "$_f"
+			fi
 		done
 	fi
 
-	if [ -n "$_missing_deps" ]; then
+	if [ "$NO_DEPS" -eq 1 ]; then
+		[ -n "$_missing_deps" ] && msg warn_nodeps "$_missing_deps"
+	elif [ -n "$_missing_deps" ]; then
 		mkdir -p "$ETC_WRTGATE" && chmod 700 "$ETC_WRTGATE"
 		for _d in $_missing_deps; do
 			if ! grep -qxF "$_d" "$ETC_WRTGATE/deps-installed" 2>/dev/null; then

@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.2] - 2026-12-12
+
+### Added
+- **Installer (`install.sh`)**: added `--no-update` (skip `opkg update` / `apk update`) and `--no-deps` (install without pulling dependencies) flags, documented in `README`, `README.ru.md`, and `INSTALL.md`.
+- **rpcd & LuCI**: added runtime dependency checks (`missing_deps` in `wrtgate status` for `openssh-client`, `sshpass`, `socat`), visible warning banner in LuCI Status/Settings tabs, and explicit error handling when `set_password` fails.
+
+### Fixed
+- **CI/CD (`build.yml`, `build-bundles.sh`)**: ensured `CONFIG_PACKAGE_wrtgate=m` and `CONFIG_PACKAGE_luci-app-wrtgate=m` are preserved after `make defconfig` and verified that both individual `.ipk` / `.apk` package files are built and published.
+
 ## [1.0.1] - 2026-12-06
 
 ### Fixed

@@ -142,6 +142,14 @@ return view.extend({
 			]);
 		});
 
+		var missingDeps = Array.isArray(st.missing_deps) ? st.missing_deps : [];
+		var depsNotice = missingDeps.length
+			? E('div', { 'class': 'alert-message warning', 'style': 'margin-bottom:12px;' }, [
+				E('strong', {}, this.t('msg.missing_deps') + missingDeps.join(', ') + '. '),
+				E('span', {}, this.t('msg.missing_deps_hint'))
+			])
+			: E('span');
+
 		var notice = !configured
 			? E('div', { 'class': 'alert-message warning', 'style': 'margin-bottom:12px;' }, this.t('msg.not_configured'))
 			: E('span');
@@ -205,6 +213,7 @@ return view.extend({
 		}
 
 		return E('div', {}, [
+			depsNotice,
 			notice,
 			E('table', { 'class': 'table' }, tableRows),
 			E('div', { 'style': 'margin-top:12px;' }, actions),
@@ -275,8 +284,11 @@ return view.extend({
 			return /^[a-z_][a-z0-9_-]{0,31}$/.test(value) ? true : self.t('err.E_CONFIG');
 		};
 
-		var oPass = s.taboption('settings', form.Value, '_password', this.t('field.password'),
-			(this.statusData.has_password ? this.t('msg.password_set') : this.t('msg.password_unset')) + '. ' + this.t('help.password'));
+		var missingDeps = Array.isArray(this.statusData.missing_deps) ? this.statusData.missing_deps : [];
+		var passHelp = (this.statusData.has_password ? this.t('msg.password_set') : this.t('msg.password_unset')) + '. ' + this.t('help.password');
+		if (missingDeps.indexOf('sshpass') !== -1)
+			passHelp += ' [' + this.t('msg.missing_deps') + 'sshpass]';
+		var oPass = s.taboption('settings', form.Value, '_password', this.t('field.password'), passHelp);
 		oPass.password = true;
 		oPass.rmempty = true;
 		oPass.cfgvalue = function() { return ''; };
@@ -472,8 +484,14 @@ return view.extend({
 				throw err;
 			});
 		}).then(function() {
-			if (self.pendingPassword)
-				return callSetPassword(self.pendingPassword);
+			if (self.pendingPassword) {
+				return callSetPassword(self.pendingPassword).then(function(res) {
+					if (!res || res.ok === false) {
+						var detail = (res && res.error) ? (': ' + res.error) : '';
+						throw new Error(self.t('msg.password_save_failed') + detail);
+					}
+				});
+			}
 		}).then(function() {
 			self.pendingPassword = '';
 			ui.addNotification(null, E('p', self.t('msg.saved')), 'info');
