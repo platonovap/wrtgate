@@ -17,11 +17,11 @@ jobs:
       matrix:
         include:
           - branch: '24.10'
-            arch: 'x86_64-openwrt-24.10'
+            arch: 'x86_64-24.10.8'
             luci_branch: 'openwrt-24.10'
             ext: 'ipk'
           - branch: '25.12'
-            arch: 'x86_64-openwrt-25.12'
+            arch: 'x86_64-25.12.6'
             luci_branch: 'openwrt-25.12'
             ext: 'apk'
 
@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Clean stale build outputs
-        run: rm -rf out .sdk-cache
+        run: rm -rf out
 
       - name: Apply version if provided
         if: inputs.version != ''
@@ -58,12 +58,16 @@ jobs:
         run: |
           mkdir -p out && chmod 777 out
           docker run --rm \
+            -e DOWNLOAD_MIRROR="https://openwrt.org" \
             -v "${{ github.workspace }}:/src:ro" \
             -v "${{ github.workspace }}/out:/out" \
             openwrt/sdk:${{ matrix.arch }} \
             sh -ec '
               cd /builder
-              [ -f Makefile ] || bash setup.sh
+              if [ ! -f Makefile ]; then
+                sed -i "s|mirror-03.infra.openwrt.org|downloads.openwrt.org|g" setup.sh
+                bash -x setup.sh
+              fi
               mkdir -p feeds/luci package/wrtgate package/luci-app-wrtgate
               cp /src/.sdk-cache/luci.mk feeds/luci/luci.mk
               cp -a /src/packages/wrtgate/. package/wrtgate/
@@ -86,8 +90,8 @@ jobs:
             test -n "$(ls out/wrtgate_*_all.ipk 2>/dev/null)" || { echo "Missing wrtgate_*_all.ipk package!" >&2; exit 1; }
             test -n "$(ls out/luci-app-wrtgate_*_all.ipk 2>/dev/null)" || { echo "Missing luci-app-wrtgate_*_all.ipk package!" >&2; exit 1; }
           else
-            test -n "$(ls out/wrtgate*.apk 2>/dev/null)" || { echo "Missing wrtgate.apk package!" >&2; exit 1; }
-            test -n "$(ls out/luci-app-wrtgate*.apk 2>/dev/null)" || { echo "Missing luci-app-wrtgate.apk package!" >&2; exit 1; }
+            find out -name "wrtgate*.apk" | grep -q . || { echo "Missing wrtgate.apk package!" >&2; exit 1; }
+            find out -name "luci-app-wrtgate*.apk" | grep -q . || { echo "Missing luci-app-wrtgate.apk package!" >&2; exit 1; }
           fi
 
       - name: Upload package artifacts
