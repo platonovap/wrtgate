@@ -34,8 +34,8 @@ wget -qO- https://github.com/platonovap/wrtgate/releases/latest/download/install
 Download `install.sh` and the packages (`wrtgate_<ver>-r1_all.ipk` + `luci-app-wrtgate_<ver>-r1_all.ipk` or `wrtgate-bundle-ipk.tar.gz` for 24.x; `wrtgate-bundle-apk.tar.gz` for 25.x) on your PC, then copy to the router:
 ```sh
 # OpenWrt 24.x (directly from .ipk)
-scp wrtgate_1.0.3-r1_all.ipk luci-app-wrtgate_1.0.3-r1_all.ipk install.sh root@192.168.1.1:/tmp/
-ssh root@192.168.1.1 'sh /tmp/install.sh --local /tmp/wrtgate_1.0.3-r1_all.ipk'
+scp wrtgate_1.0.5-r1_all.ipk luci-app-wrtgate_1.0.5-r1_all.ipk install.sh root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 'sh /tmp/install.sh --local /tmp/wrtgate_1.0.5-r1_all.ipk'
 
 # OpenWrt 25.x (or .tar.gz bundle)
 scp wrtgate-bundle-apk.tar.gz install.sh root@192.168.1.1:/tmp/
