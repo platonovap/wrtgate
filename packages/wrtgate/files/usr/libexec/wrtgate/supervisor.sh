@@ -241,8 +241,14 @@ while [ "$STOP_REQ" -eq 0 ]; do
 
 	if [ "$_eff_transport" = "wss" ] && [ ! -x "$WRTGATE_TUNNEL_BIN" ]; then
 		if [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
-			log_msg WARN "wrtgate-tunnel not found at ${WRTGATE_TUNNEL_BIN}; falling back to SSH"
+			log_msg WARN "wrtgate-tunnel not found at ${WRTGATE_TUNNEL_BIN}; switching config to SSH transport"
+			uci set "${WRTGATE_UCI_PKG}.main.transport=ssh"
+			uci commit "$WRTGATE_UCI_PKG"
+			CFG_transport="ssh"
 			_eff_transport="ssh"
+			_last_cfg_transport="ssh"
+			_eff_socks="$CFG_use_socks"
+			_route_fails=0
 			_transport_fails=0
 		else
 			log_msg ERROR "wrtgate-tunnel binary not found at ${WRTGATE_TUNNEL_BIN}"
@@ -389,11 +395,19 @@ while [ "$STOP_REQ" -eq 0 ]; do
 			if [ "$CFG_transport" = "wss" ] && [ "$_eff_transport" = "wss" ] && [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
 				_transport_fails=$((_transport_fails + 1))
 				if [ "$_transport_fails" -ge 3 ]; then
-					log_msg WARN "WSS auth/path failed ${_transport_fails} times; temporarily falling back to SSH"
+					log_msg WARN "WSS auth/path failed ${_transport_fails} times; switching config to SSH transport"
+					uci set "${WRTGATE_UCI_PKG}.main.transport=ssh"
+					uci commit "$WRTGATE_UCI_PKG"
+					CFG_transport="ssh"
 					_eff_transport="ssh"
+					_last_cfg_transport="ssh"
+					_eff_socks="$CFG_use_socks"
+					_route_fails=0
 					_transport_fails=0
+					_attempt=0
+				else
+					_attempt=$((_attempt + 1))
 				fi
-				_attempt=$((_attempt + 1))
 				_delay="$(_calc_backoff "$_attempt")"
 				_retry_at=$(($(uptime_s) + _delay))
 				_set_state "waiting" "E_AUTH" "$_attempt" "$_retry_at" ""
@@ -422,41 +436,52 @@ while [ "$STOP_REQ" -eq 0 ]; do
 			_attempt=0
 			;;
 		*)
-			if [ "$CFG_transport" = "wss" ] && [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
-				if [ "$_eff_transport" = "ssh" ]; then
-					log_msg INFO "Returning from SSH fallback to WSS transport"
-					_eff_transport="wss"
-					_transport_fails=0
-				elif [ "$_dur" -ge "$CFG_stable_after" ]; then
+			_switched_to_ssh=0
+			if [ "$CFG_transport" = "wss" ] && [ "$_eff_transport" = "wss" ] && [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
+				if [ "$_dur" -ge "$CFG_stable_after" ]; then
 					_transport_fails=0
 				else
 					_transport_fails=$((_transport_fails + 1))
 					if [ "$_transport_fails" -ge 3 ]; then
-						log_msg WARN "WSS failed ${_transport_fails} times; temporarily falling back to SSH"
+						log_msg WARN "WSS failed ${_transport_fails} times; switching config to SSH transport"
+						uci set "${WRTGATE_UCI_PKG}.main.transport=ssh"
+						uci commit "$WRTGATE_UCI_PKG"
+						CFG_transport="ssh"
 						_eff_transport="ssh"
+						_last_cfg_transport="ssh"
+						_eff_socks="$CFG_use_socks"
+						_route_fails=0
 						_transport_fails=0
+						_attempt=0
+						_switched_to_ssh=1
 					fi
 				fi
 			fi
-			if [ "$_dur" -ge "$CFG_stable_after" ]; then
+			if [ "$_switched_to_ssh" -eq 1 ]; then
+				_delay="${CFG_backoff_min:-5}"
+			elif [ "$_dur" -ge "$CFG_stable_after" ]; then
 				_attempt=0
 				_route_fails=0
-			elif [ "$_code" != "E_FORWARD" ]; then
-				_route_fails=$((_route_fails + 1))
-				if [ "$CFG_socks_fallback" = "1" ] && [ "$_route_fails" -ge 3 ]; then
-					if [ "$_eff_socks" = "1" ] && has_default_route; then
-						log_msg WARN "SOCKS5 failed ${_route_fails} times; switching to direct connection"
-						_eff_socks="0"
-						_route_fails=0
-					elif [ "$_eff_socks" = "0" ] && listening "$CFG_socks_host" "$CFG_socks_port"; then
-						log_msg WARN "Direct connection failed ${_route_fails} times; switching to SOCKS5 proxy"
-						_eff_socks="1"
-						_route_fails=0
+				_attempt=$((_attempt + 1))
+				_delay="$(_calc_backoff "$_attempt")"
+			else
+				if [ "$_code" != "E_FORWARD" ]; then
+					_route_fails=$((_route_fails + 1))
+					if [ "$CFG_socks_fallback" = "1" ] && [ "$_route_fails" -ge 3 ]; then
+						if [ "$_eff_socks" = "1" ] && has_default_route; then
+							log_msg WARN "SOCKS5 failed ${_route_fails} times; switching to direct connection"
+							_eff_socks="0"
+							_route_fails=0
+						elif [ "$_eff_socks" = "0" ] && listening "$CFG_socks_host" "$CFG_socks_port"; then
+							log_msg WARN "Direct connection failed ${_route_fails} times; switching to SOCKS5 proxy"
+							_eff_socks="1"
+							_route_fails=0
+						fi
 					fi
 				fi
+				_attempt=$((_attempt + 1))
+				_delay="$(_calc_backoff "$_attempt")"
 			fi
-			_attempt=$((_attempt + 1))
-			_delay="$(_calc_backoff "$_attempt")"
 			# Right after a link drop the VPS may still hold the forwarded port
 			# for the dead session. Auth already succeeded, so retry quickly.
 			if [ "$_code" = "E_FORWARD" ] && [ "$_attempt" -le 12 ] && [ "$_delay" -gt 15 ]; then

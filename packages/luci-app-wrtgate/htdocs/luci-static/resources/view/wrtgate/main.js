@@ -305,6 +305,7 @@ return view.extend({
 		o = s.taboption('settings', form.Value, 'ws_url', this.t('field.ws_url'), this.t('help.ws_url'));
 		o.placeholder = 'wss://example.com:8443/wrtgate';
 		o.depends('transport', 'wss');
+		o.retain = true;
 		o.rmempty = true;
 		o.validate = function(section_id, value) {
 			if (!value)
@@ -315,16 +316,19 @@ return view.extend({
 		o = s.taboption('settings', form.Value, 'ws_sni', this.t('field.ws_sni'), this.t('help.ws_sni'));
 		o.datatype = 'host';
 		o.depends('transport', 'wss');
+		o.retain = true;
 		o.rmempty = true;
 
 		o = s.taboption('settings', form.Flag, 'ws_insecure', this.t('field.ws_insecure'), this.t('help.ws_insecure'));
 		o.default = '0';
 		o.depends('transport', 'wss');
+		o.retain = true;
 		o.rmempty = false;
 
 		o = s.taboption('settings', form.Flag, 'ws_fallback_ssh', this.t('field.ws_fallback_ssh'), this.t('help.ws_fallback_ssh'));
 		o.default = '0';
 		o.depends('transport', 'wss');
+		o.retain = true;
 		o.rmempty = false;
 
 		o = s.taboption('settings', form.Value, 'vps_host', this.t('field.vps_host'), this.t('help.vps_host'));

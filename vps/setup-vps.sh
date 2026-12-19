@@ -68,6 +68,7 @@ Usage: setup-vps.sh [options]
   --wss-bind <addr>              WSS bind address (default: 0.0.0.0, or 127.0.0.1 behind proxy)
   --wss-path <path>              WSS endpoint path (default: /wrtgate)
   --wss-token <token>            Shared auth token for WSS (default: tunnel password or random)
+  --set-wss-token <token>        Only update WSS token and restart wrtgate-tunnel (keeps sshd/fw)
   --wss-cert <file>              TLS certificate PEM for WSS (auto self-signed if empty)
   --wss-key <file>               TLS private key PEM for WSS
   --wss-sni <host>               CN/SAN for auto-generated self-signed TLS cert
@@ -103,6 +104,7 @@ while [[ $# -gt 0 ]]; do
 		--wss-bind)        shift; WSS_BIND="${1:-0.0.0.0}"; FORWARD_ARGS+=("--wss-bind" "$WSS_BIND") ;;
 		--wss-path)        shift; WSS_PATH="${1:-/wrtgate}"; FORWARD_ARGS+=("--wss-path" "$WSS_PATH") ;;
 		--wss-token)       shift; WSS_TOKEN="${1:-}"; FORWARD_ARGS+=("--wss-token" "$WSS_TOKEN") ;;
+		--set-wss-token)   shift; WSS_TOKEN="${1:-}"; ACTION="set-wss-token"; FORWARD_ARGS+=("--set-wss-token" "$WSS_TOKEN") ;;
 		--wss-cert)        shift; WSS_CERT="${1:-}"; FORWARD_ARGS+=("--wss-cert" "$WSS_CERT") ;;
 		--wss-key)         shift; WSS_KEY="${1:-}"; FORWARD_ARGS+=("--wss-key" "$WSS_KEY") ;;
 		--wss-sni)         shift; WSS_SNI="${1:-}"; FORWARD_ARGS+=("--wss-sni" "$WSS_SNI") ;;
@@ -401,6 +403,24 @@ fi
 
 if [[ "$ACTION" == "uninstall" ]]; then
 	do_uninstall
+	exit 0
+fi
+
+if [[ "$ACTION" == "set-wss-token" ]]; then
+	if [[ -z "$WSS_TOKEN" ]]; then
+		echo "Error: --set-wss-token requires a non-empty token" >&2
+		exit 1
+	fi
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		echo "[dry-run] update $TUNNEL_SECRET and restart wrtgate-tunnel.service"
+		exit 0
+	fi
+	mkdir -p "$(dirname "$TUNNEL_SECRET")" && chmod 700 "$(dirname "$TUNNEL_SECRET")"
+	(umask 077; printf '%s\n' "$WSS_TOKEN" > "$TUNNEL_SECRET"; chmod 600 "$TUNNEL_SECRET")
+	if systemctl list-unit-files 2>/dev/null | grep -q '^wrtgate-tunnel\.service'; then
+		systemctl restart wrtgate-tunnel.service
+	fi
+	echo "WSS auth token updated."
 	exit 0
 fi
 
