@@ -124,6 +124,11 @@ func (s *tunnelServer) activateSession(sess *yamux.Session, wsc *wsNetConn, spec
 		}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
+			for a, b := range s.bindings {
+				_ = b.listener.Close()
+				delete(s.bindings, a)
+				delete(s.targets, a)
+			}
 			return fmt.Errorf("listen %s: %w", addr, err)
 		}
 		b := &forwardBinding{spec: sp, listener: ln}
@@ -143,7 +148,12 @@ func (s *tunnelServer) clearSession(sess *yamux.Session) {
 	if s.session == sess {
 		s.session = nil
 		s.wsConn = nil
-		log.Printf("tunnel session disconnected")
+		for addr, b := range s.bindings {
+			_ = b.listener.Close()
+			delete(s.bindings, addr)
+			delete(s.targets, addr)
+		}
+		log.Printf("tunnel session disconnected (released forward ports)")
 	}
 }
 

@@ -200,7 +200,7 @@ func TestWSSReverseTunnelEndToEndAndReconnect(t *testing.T) {
 	// Verify data transfer works over client #2 on the same forwarded port
 	verifyTransfer()
 
-	// Shut down server and confirm client #2 exits
+	// Shut down server and confirm client #2 exits and forwarded port is released
 	_ = httpSrv.Close()
 	ts.closeAll()
 	select {
@@ -208,4 +208,9 @@ func TestWSSReverseTunnelEndToEndAndReconnect(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("client #2 did not exit after server shutdown")
 	}
+	lnCheck, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", fwdPort))
+	if err != nil {
+		t.Fatalf("expected forwarded port %d to be released, got: %v", fwdPort, err)
+	}
+	_ = lnCheck.Close()
 }
