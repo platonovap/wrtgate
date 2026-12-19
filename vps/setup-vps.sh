@@ -824,21 +824,27 @@ install_wss_server() {
 		return 0
 	fi
 
+	local _tmp_bin="${TUNNEL_BIN}.tmp.$$"
 	if [[ -n "$WSS_BIN_SRC" ]]; then
 		[[ -f "$WSS_BIN_SRC" ]] || { echo "WSS binary not found: $WSS_BIN_SRC" >&2; exit 1; }
-		cp -f "$WSS_BIN_SRC" "$TUNNEL_BIN"
+		if [[ "$(readlink -f "$WSS_BIN_SRC" 2>/dev/null || echo "$WSS_BIN_SRC")" != "$(readlink -f "$TUNNEL_BIN" 2>/dev/null || echo "$TUNNEL_BIN")" ]]; then
+			cp -f "$WSS_BIN_SRC" "$_tmp_bin"
+			chmod 755 "$_tmp_bin"
+			mv -f "$_tmp_bin" "$TUNNEL_BIN"
+		fi
 	else
 		echo "Downloading ${_asset} from ${_dl_url}..."
 		if command -v curl >/dev/null 2>&1; then
-			curl -fsSL -o "$TUNNEL_BIN" "$_dl_url"
+			curl -fsSL -o "$_tmp_bin" "$_dl_url"
 		elif command -v wget >/dev/null 2>&1; then
-			wget -qO "$TUNNEL_BIN" "$_dl_url"
+			wget -qO "$_tmp_bin" "$_dl_url"
 		else
 			echo "Neither curl nor wget found to download wrtgate-tunnel" >&2
 			exit 1
 		fi
+		chmod 755 "$_tmp_bin"
+		mv -f "$_tmp_bin" "$TUNNEL_BIN"
 	fi
-	chmod 755 "$TUNNEL_BIN"
 
 	mkdir -p "$(dirname "$TUNNEL_SECRET")" && chmod 700 "$(dirname "$TUNNEL_SECRET")"
 	(umask 077; printf '%s\n' "$WSS_TOKEN" > "$TUNNEL_SECRET"; chmod 600 "$TUNNEL_SECRET")
