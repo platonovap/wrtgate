@@ -13,6 +13,19 @@ LUCI_PORT=8088
 SSH_FWD_PORT=2222
 ADD_SSH_PORT=""
 TCP_MSS=1200
+ENABLE_WSS=0
+WSS_PORT=8443
+WSS_BIND="0.0.0.0"
+WSS_PATH="/wrtgate"
+WSS_TOKEN=""
+WSS_CERT=""
+WSS_KEY=""
+WSS_SNI=""
+WSS_BEHIND_PROXY=0
+WSS_BIN_SRC=""
+REPO="${REPO:-platonovap/wrtgate}"
+WRTGATE_VERSION="${WRTGATE_VERSION:-latest}"
+GITHUB_MIRROR="${GITHUB_MIRROR:-}"
 ALLOW_FROM=""
 FIREWALL_MODE="auto"   # auto|ufw|firewalld|iptables|nftables|none
 FAIL2BAN_MODE="skip"   # skip|show|ignore=...
@@ -32,6 +45,9 @@ REAPER_BIN="/usr/local/sbin/wrtgate-reaper"
 REAPER_UNIT="/etc/systemd/system/wrtgate-reaper.service"
 MSS_BIN="/usr/local/sbin/wrtgate-mss"
 MSS_UNIT="/etc/systemd/system/wrtgate-mss.service"
+TUNNEL_BIN="/usr/local/sbin/wrtgate-tunnel"
+TUNNEL_UNIT="/etc/systemd/system/wrtgate-tunnel.service"
+TUNNEL_SECRET="/etc/wrtgate/tunnel.secret"
 SYSCTL_DROPIN="/etc/sysctl.d/99-wrtgate.conf"
 
 usage() {
@@ -47,6 +63,18 @@ Usage: setup-vps.sh [options]
   --ssh-fwd-port <port>          Remote SSH forwarded port (default: 2222)
   --add-ssh-port <port>          Add an extra sshd listen port (e.g. 443) to bypass carrier DPI
   --tcp-mss <0|536..1460>        Clamp TCP MSS for tunnel/forwarded ports (default: 1200, 0=off)
+  --enable-wss                   Install and start standalone WSS tunnel server (wrtgate-tunnel)
+  --wss-port <port>              WSS server listen port (default: 8443, configurable)
+  --wss-bind <addr>              WSS bind address (default: 0.0.0.0, or 127.0.0.1 behind proxy)
+  --wss-path <path>              WSS endpoint path (default: /wrtgate)
+  --wss-token <token>            Shared auth token for WSS (default: tunnel password or random)
+  --wss-cert <file>              TLS certificate PEM for WSS (auto self-signed if empty)
+  --wss-key <file>               TLS private key PEM for WSS
+  --wss-sni <host>               CN/SAN for auto-generated self-signed TLS cert
+  --wss-behind-proxy             Listen plain WS on 127.0.0.1:<wss-port> behind nginx/caddy TLS
+  --wss-bin <path>               Local path to wrtgate-tunnel binary (offline install)
+  --mirror <url>                 GitHub mirror URL for downloading wrtgate-tunnel
+  --version <ver|latest>         Release version for downloading wrtgate-tunnel
   --allow-from <CIDR[,CIDR...]>  Restrict source IPs allowed to access forwarded ports
   --firewall <mode>              auto|ufw|firewalld|iptables|nftables|none
   --fail2ban <mode>              skip|show|ignore=<IP,...>
@@ -70,6 +98,18 @@ while [[ $# -gt 0 ]]; do
 		--ssh-fwd-port)    shift; SSH_FWD_PORT="${1:-2222}"; FORWARD_ARGS+=("--ssh-fwd-port" "$SSH_FWD_PORT") ;;
 		--add-ssh-port)    shift; ADD_SSH_PORT="${1:-}"; FORWARD_ARGS+=("--add-ssh-port" "$ADD_SSH_PORT") ;;
 		--tcp-mss)         shift; TCP_MSS="${1:-1200}"; FORWARD_ARGS+=("--tcp-mss" "$TCP_MSS") ;;
+		--enable-wss)      ENABLE_WSS=1; FORWARD_ARGS+=("$1") ;;
+		--wss-port)        shift; WSS_PORT="${1:-8443}"; FORWARD_ARGS+=("--wss-port" "$WSS_PORT") ;;
+		--wss-bind)        shift; WSS_BIND="${1:-0.0.0.0}"; FORWARD_ARGS+=("--wss-bind" "$WSS_BIND") ;;
+		--wss-path)        shift; WSS_PATH="${1:-/wrtgate}"; FORWARD_ARGS+=("--wss-path" "$WSS_PATH") ;;
+		--wss-token)       shift; WSS_TOKEN="${1:-}"; FORWARD_ARGS+=("--wss-token" "$WSS_TOKEN") ;;
+		--wss-cert)        shift; WSS_CERT="${1:-}"; FORWARD_ARGS+=("--wss-cert" "$WSS_CERT") ;;
+		--wss-key)         shift; WSS_KEY="${1:-}"; FORWARD_ARGS+=("--wss-key" "$WSS_KEY") ;;
+		--wss-sni)         shift; WSS_SNI="${1:-}"; FORWARD_ARGS+=("--wss-sni" "$WSS_SNI") ;;
+		--wss-behind-proxy) WSS_BEHIND_PROXY=1; WSS_BIND="127.0.0.1"; FORWARD_ARGS+=("$1") ;;
+		--wss-bin)         shift; WSS_BIN_SRC="${1:-}"; FORWARD_ARGS+=("--wss-bin" "$WSS_BIN_SRC") ;;
+		--mirror)          shift; GITHUB_MIRROR="${1:-}"; FORWARD_ARGS+=("--mirror" "$GITHUB_MIRROR") ;;
+		--version)         shift; WRTGATE_VERSION="${1:-latest}"; FORWARD_ARGS+=("--version" "$WRTGATE_VERSION") ;;
 		--allow-from)      shift; ALLOW_FROM="${1:-}"; FORWARD_ARGS+=("--allow-from" "$ALLOW_FROM") ;;
 		--firewall)        shift; FIREWALL_MODE="${1:-auto}"; FORWARD_ARGS+=("--firewall" "$FIREWALL_MODE") ;;
 		--fail2ban)        shift; FAIL2BAN_MODE="${1:-skip}"; FORWARD_ARGS+=("--fail2ban" "$FAIL2BAN_MODE") ;;
@@ -283,6 +323,11 @@ do_status() {
 		[[ -f "$SYSCTL_DROPIN" ]] && sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null | sed 's/^/tcp_mtu_probing=/' || true
 		[[ -f "$MSS_UNIT" ]] && systemctl is-active wrtgate-mss.service 2>/dev/null || true
 	fi
+	if [[ -f "$TUNNEL_UNIT" || -x "$TUNNEL_BIN" ]]; then
+		echo "--- WSS Tunnel Server (wrtgate-tunnel) ---"
+		[[ -x "$TUNNEL_BIN" ]] && "$TUNNEL_BIN" version 2>/dev/null | sed 's/^/version=/' || true
+		[[ -f "$TUNNEL_UNIT" ]] && systemctl is-active wrtgate-tunnel.service 2>/dev/null || true
+	fi
 	local fw
 	fw="$(detect_firewall)"
 	echo "Firewall: $fw"
@@ -311,6 +356,11 @@ do_uninstall() {
 		run_cmd systemctl disable --now wrtgate-mss.service 2>/dev/null || true
 		[[ -x "$MSS_BIN" ]] && run_cmd "$MSS_BIN" stop || true
 		run_cmd rm -f "$MSS_UNIT" "$MSS_BIN" "$SYSCTL_DROPIN"
+		run_cmd systemctl daemon-reload 2>/dev/null || true
+	fi
+	if [[ -f "$TUNNEL_UNIT" || -f "$TUNNEL_BIN" || -f "$TUNNEL_SECRET" ]]; then
+		run_cmd systemctl disable --now wrtgate-tunnel.service 2>/dev/null || true
+		run_cmd rm -f "$TUNNEL_UNIT" "$TUNNEL_BIN" "$TUNNEL_SECRET"
 		run_cmd systemctl daemon-reload 2>/dev/null || true
 	fi
 	if [[ -f "$SSHD_DROPIN" ]]; then
@@ -426,6 +476,13 @@ validate_port "$SSH_FWD_PORT" || { echo "Invalid SSH_FWD_PORT: $SSH_FWD_PORT" >&
 [[ "$LUCI_PORT" -ne "$SSH_FWD_PORT" ]] || { echo "LUCI_PORT and SSH_FWD_PORT must differ" >&2; exit 1; }
 if [[ -n "$ADD_SSH_PORT" ]]; then
 	validate_port "$ADD_SSH_PORT" || { echo "Invalid ADD_SSH_PORT: $ADD_SSH_PORT" >&2; exit 1; }
+fi
+if [[ "$ENABLE_WSS" -eq 1 ]]; then
+	validate_port "$WSS_PORT" || { echo "Invalid WSS_PORT: $WSS_PORT" >&2; exit 1; }
+	if [[ "$WSS_PORT" -eq "$LUCI_PORT" || "$WSS_PORT" -eq "$SSH_FWD_PORT" ]]; then
+		echo "WSS_PORT ($WSS_PORT) must differ from LUCI_PORT ($LUCI_PORT) and SSH_FWD_PORT ($SSH_FWD_PORT)" >&2
+		exit 1
+	fi
 fi
 if ! [[ "$TCP_MSS" =~ ^[0-9]+$ ]] || { [[ "$TCP_MSS" -ne 0 ]] && { [[ "$TCP_MSS" -lt 536 ]] || [[ "$TCP_MSS" -gt 1460 ]]; }; }; then
 	echo "Invalid TCP_MSS: $TCP_MSS (expected 0 or 536..1460)" >&2
@@ -592,7 +649,9 @@ install_tcp_mss() {
 	fi
 
 	local _all_ports=""
-	for _p in $SSHD_PORTS $ADD_SSH_PORT "$LUCI_PORT" "$SSH_FWD_PORT"; do
+	local _extra_wss=""
+	[[ "$ENABLE_WSS" -eq 1 ]] && _extra_wss="$WSS_PORT"
+	for _p in $SSHD_PORTS $ADD_SSH_PORT $_extra_wss "$LUCI_PORT" "$SSH_FWD_PORT"; do
 		[[ -n "$_p" ]] || continue
 		case " $_all_ports " in
 			*" $_p "*) continue ;;
@@ -691,9 +750,105 @@ UNIT
 
 install_tcp_mss
 
-# Include extra sshd port in firewall rules if requested
+# Optional standalone WSS reverse tunnel server (bypasses carrier DPI / 16KB SSH drops)
+install_wss_server() {
+	[[ "$ENABLE_WSS" -eq 1 ]] || return 0
+
+	local _arch=""
+	case "$(uname -m)" in
+		x86_64|amd64)  _arch="amd64" ;;
+		aarch64|arm64) _arch="arm64" ;;
+		armv7*|armhf)  _arch="armv7" ;;
+		*)
+			echo "Unsupported VPS architecture for wrtgate-tunnel: $(uname -m)" >&2
+			exit 1
+			;;
+	esac
+
+	if [[ -z "$WSS_TOKEN" ]]; then
+		if [[ -n "$TUNNEL_PASS" ]]; then
+			WSS_TOKEN="$TUNNEL_PASS"
+		elif [[ -s "$TUNNEL_SECRET" ]]; then
+			WSS_TOKEN="$(tr -d '\r\n' < "$TUNNEL_SECRET")"
+		else
+			WSS_TOKEN="$(tr -dc 'A-Za-z0-9_-' </dev/urandom | head -c 24 || true)"
+			echo "Generated WSS auth token (save it for router /etc/wrtgate/secret): $WSS_TOKEN"
+		fi
+	fi
+
+	local _tls_flags=""
+	if [[ "$WSS_BEHIND_PROXY" -eq 1 ]]; then
+		_tls_flags="--tls=false"
+	else
+		_tls_flags="--tls=true"
+		if [[ -n "$WSS_CERT" && -n "$WSS_KEY" ]]; then
+			_tls_flags="$_tls_flags --cert ${WSS_CERT} --key ${WSS_KEY}"
+		else
+			local _sni="${WSS_SNI:-$(hostname -f 2>/dev/null || echo localhost)}"
+			_tls_flags="$_tls_flags --sni ${_sni}"
+		fi
+	fi
+
+	local _asset="wrtgate-tunnel-linux-${_arch}"
+	local _base="${GITHUB_MIRROR:-https://github.com}"
+	local _dl_url=""
+	if [[ "$WRTGATE_VERSION" == "latest" ]]; then
+		_dl_url="${_base%/}/${REPO}/releases/latest/download/${_asset}"
+	else
+		_dl_url="${_base%/}/${REPO}/releases/download/v${WRTGATE_VERSION#v}/${_asset}"
+	fi
+
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		echo "[dry-run] install $TUNNEL_BIN (from ${WSS_BIN_SRC:-$_dl_url})"
+		echo "[dry-run] write $TUNNEL_SECRET and $TUNNEL_UNIT (listen ${WSS_BIND}:${WSS_PORT}, path ${WSS_PATH}, ${_tls_flags})"
+		return 0
+	fi
+
+	if [[ -n "$WSS_BIN_SRC" ]]; then
+		[[ -f "$WSS_BIN_SRC" ]] || { echo "WSS binary not found: $WSS_BIN_SRC" >&2; exit 1; }
+		cp -f "$WSS_BIN_SRC" "$TUNNEL_BIN"
+	else
+		echo "Downloading ${_asset} from ${_dl_url}..."
+		if command -v curl >/dev/null 2>&1; then
+			curl -fsSL -o "$TUNNEL_BIN" "$_dl_url"
+		elif command -v wget >/dev/null 2>&1; then
+			wget -qO "$TUNNEL_BIN" "$_dl_url"
+		else
+			echo "Neither curl nor wget found to download wrtgate-tunnel" >&2
+			exit 1
+		fi
+	fi
+	chmod 755 "$TUNNEL_BIN"
+
+	mkdir -p "$(dirname "$TUNNEL_SECRET")" && chmod 700 "$(dirname "$TUNNEL_SECRET")"
+	(umask 077; printf '%s\n' "$WSS_TOKEN" > "$TUNNEL_SECRET"; chmod 600 "$TUNNEL_SECRET")
+
+	cat > "$TUNNEL_UNIT" << UNIT
+[Unit]
+Description=WrtGate WebSocket/TLS reverse tunnel server
+After=network-online.target
+
+[Service]
+ExecStart=${TUNNEL_BIN} server --listen ${WSS_BIND}:${WSS_PORT} --path ${WSS_PATH} --secret-file ${TUNNEL_SECRET} --allow-ports ${LUCI_PORT},${SSH_FWD_PORT} ${_tls_flags}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	systemctl daemon-reload
+	systemctl enable wrtgate-tunnel.service
+	systemctl restart wrtgate-tunnel.service
+}
+
+install_wss_server
+
+# Include extra sshd port and standalone WSS port in firewall rules if requested
 if [[ -n "$ADD_SSH_PORT" ]]; then
 	SSHD_PORTS="${SSHD_PORTS} ${ADD_SSH_PORT}"
+fi
+if [[ "$ENABLE_WSS" -eq 1 && "$WSS_BEHIND_PROXY" -eq 0 ]]; then
+	SSHD_PORTS="${SSHD_PORTS} ${WSS_PORT}"
 fi
 
 # Firewall setup: ALWAYS ensure sshd port is allowed FIRST
@@ -792,5 +947,24 @@ echo "WrtGate settings:"
 echo "  VPS user        : $TUNNEL_USER"
 echo "  Remote LuCI port: $LUCI_PORT"
 echo "  Remote SSH port : $SSH_FWD_PORT"
+if [[ "$ENABLE_WSS" -eq 1 ]]; then
+	echo "  WSS server      : ${WSS_BIND}:${WSS_PORT}${WSS_PATH} (behind_proxy=${WSS_BEHIND_PROXY})"
+	if [[ "$WSS_BEHIND_PROXY" -eq 1 ]]; then
+		echo ""
+		echo "Add this location block to your nginx HTTPS (443) server block:"
+		cat << NGINX
+  location ${WSS_PATH} {
+      proxy_pass http://127.0.0.1:${WSS_PORT};
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade \$http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_set_header Host \$host;
+      proxy_read_timeout 3600s;
+      proxy_send_timeout 3600s;
+      proxy_buffering off;
+  }
+NGINX
+	fi
+fi
 echo "Verify after router connects:"
 echo "  ss -ltnp | grep -E ':(${LUCI_PORT}|${SSH_FWD_PORT})'"

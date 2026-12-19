@@ -211,6 +211,22 @@ assert_ok "validate bind_interface=wwan0" validate_value bind_interface wwan0
 assert_ok "validate bind_interface empty" validate_value bind_interface ""
 assert_fail "validate bind_interface invalid" validate_value bind_interface "bad;iface"
 
+# Validation for WSS transport options
+assert_ok "validate transport=ssh" validate_value transport ssh
+assert_ok "validate transport=wss" validate_value transport wss
+assert_fail "validate transport=udp" validate_value transport udp
+assert_ok "validate ws_url valid" validate_value ws_url "wss://example.com:8443/wrtgate"
+assert_ok "validate ws_url empty" validate_value ws_url ""
+assert_fail "validate ws_url http rejected" validate_value ws_url "http://example.com/wrtgate"
+assert_ok "validate ws_sni valid" validate_value ws_sni "example.com"
+assert_ok "validate ws_insecure=1" validate_value ws_insecure 1
+assert_ok "validate ws_fallback_ssh=1" validate_value ws_fallback_ssh 1
+assert_eq "ws_url_host extracts host" "example.com" "$(ws_url_host 'wss://example.com:8443/wrtgate')"
+
+# classify_error recognizes OpenSSH server timeout as E_NETWORK
+printf 'Timeout, server 147.45.219.36 not responding.\n' > "$TMP_TEST_DIR/err_timeout"
+assert_eq "classify Timeout server not responding" "E_NETWORK" "$(classify_error 255 "$TMP_TEST_DIR/err_timeout")"
+
 # 6. Log rotation
 CFG_log_max_kb=16
 CFG_log_level="info"

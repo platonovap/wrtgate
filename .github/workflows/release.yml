@@ -56,14 +56,50 @@ jobs:
     with:
       version: ${{ needs.resolve.outputs.version }}
 
-  publish:
-    needs: [resolve, build]
+  build-tunnel:
+    needs: resolve
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: tunnel/go.sum
+
+      - name: Cross-compile wrtgate-tunnel binaries
+        working-directory: tunnel
+        env:
+          VER: ${{ needs.resolve.outputs.version }}
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p ../out-tunnel
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o ../out-tunnel/wrtgate-tunnel-linux-arm64 .
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o ../out-tunnel/wrtgate-tunnel-linux-amd64 .
+          GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o ../out-tunnel/wrtgate-tunnel-linux-armv7 .
+          GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o ../out-tunnel/wrtgate-tunnel-linux-mipsle .
+          GOOS=linux GOARCH=mips GOMIPS=softfloat go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o ../out-tunnel/wrtgate-tunnel-linux-mips .
+          ls -lh ../out-tunnel/
+
+      - name: Upload tunnel artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: wrtgate-tunnel
+          path: out-tunnel/wrtgate-tunnel-linux-*
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, build, build-tunnel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Apply release version to scripts
+        run: sh scripts/set-version.sh "${{ needs.resolve.outputs.version }}"
+
       - name: Clean stale artifact directories
-        run: rm -rf artifacts dist && mkdir -p artifacts/ipk artifacts/apk dist
+        run: rm -rf artifacts dist && mkdir -p artifacts/ipk artifacts/apk artifacts/tunnel dist
 
       - name: Download ipk artifacts
         uses: actions/download-artifact@v6
@@ -77,11 +113,18 @@ jobs:
           name: wrtgate-apk
           path: artifacts/apk
 
+      - name: Download tunnel artifacts
+        uses: actions/download-artifact@v6
+        with:
+          name: wrtgate-tunnel
+          path: artifacts/tunnel
+
       - name: Build release bundles (no checksums)
         run: |
           sh scripts/build-bundles.sh artifacts/ipk artifacts/apk dist
           cp -f install.sh dist/install.sh
           cp -f vps/setup-vps.sh dist/setup-vps.sh
+          cp -f artifacts/tunnel/wrtgate-tunnel-linux-* dist/
           ls -lh dist/
 
       - name: Create GitHub Release

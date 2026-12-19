@@ -154,6 +154,7 @@ return view.extend({
 
 		var rows = [
 			[this.t('status.state'), E('span', { 'style': badgeStyle(state) }, this.t('state.' + state))],
+			[this.t('status.transport'), st.transport === 'wss' ? this.t('transport.wss') : this.t('transport.ssh')],
 			[this.t('status.uptime'), state === 'connected' ? formatDuration(st.uptime_s, this.currentLang) : '—'],
 			[this.t('status.attempt'), String(st.attempt || 0)],
 			[this.t('status.sessions'), String(st.sessions || 0)],
@@ -295,6 +296,37 @@ return view.extend({
 
 		// --- Tab 2: Settings ---
 		var o;
+		o = s.taboption('settings', form.ListValue, 'transport', this.t('field.transport'), this.t('help.transport'));
+		o.value('ssh', this.t('transport.ssh'));
+		o.value('wss', this.t('transport.wss'));
+		o.default = 'ssh';
+		o.rmempty = false;
+
+		o = s.taboption('settings', form.Value, 'ws_url', this.t('field.ws_url'), this.t('help.ws_url'));
+		o.placeholder = 'wss://example.com:8443/wrtgate';
+		o.depends('transport', 'wss');
+		o.rmempty = true;
+		o.validate = function(section_id, value) {
+			if (!value)
+				return true;
+			return /^wss?:\/\/[A-Za-z0-9._:\[\]-]+(\/[^\s]*)?$/.test(value) ? true : self.t('err.E_CONFIG');
+		};
+
+		o = s.taboption('settings', form.Value, 'ws_sni', this.t('field.ws_sni'), this.t('help.ws_sni'));
+		o.datatype = 'host';
+		o.depends('transport', 'wss');
+		o.rmempty = true;
+
+		o = s.taboption('settings', form.Flag, 'ws_insecure', this.t('field.ws_insecure'), this.t('help.ws_insecure'));
+		o.default = '0';
+		o.depends('transport', 'wss');
+		o.rmempty = false;
+
+		o = s.taboption('settings', form.Flag, 'ws_fallback_ssh', this.t('field.ws_fallback_ssh'), this.t('help.ws_fallback_ssh'));
+		o.default = '0';
+		o.depends('transport', 'wss');
+		o.rmempty = false;
+
 		o = s.taboption('settings', form.Value, 'vps_host', this.t('field.vps_host'), this.t('help.vps_host'));
 		o.datatype = 'host';
 		o.rmempty = true;

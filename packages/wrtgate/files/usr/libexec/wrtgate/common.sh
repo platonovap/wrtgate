@@ -14,6 +14,7 @@ WRTGATE_UCI_PKG="${WRTGATE_UCI_PKG:-wrtgate}"
 WRTGATE_PROC_NET_TCP="${WRTGATE_PROC_NET_TCP:-/proc/net/tcp}"
 WRTGATE_PROC_NET_TCP6="${WRTGATE_PROC_NET_TCP6:-/proc/net/tcp6}"
 WRTGATE_PROC_UPTIME="${WRTGATE_PROC_UPTIME:-/proc/uptime}"
+WRTGATE_TUNNEL_BIN="${WRTGATE_TUNNEL_BIN:-/usr/bin/wrtgate-tunnel}"
 WRTGATE_VERSION="${WRTGATE_VERSION:-1.0.5}"
 
 _WRTGATE_LOG_WRITES=0
@@ -34,9 +35,14 @@ cfg_get() {
 
 load_config() {
 	CFG_enabled="$(cfg_get enabled 0)"
+	CFG_transport="$(cfg_get transport ssh)"
 	CFG_vps_host="$(cfg_get vps_host '')"
 	CFG_vps_port="$(cfg_get vps_port 22)"
 	CFG_vps_user="$(cfg_get vps_user root)"
+	CFG_ws_url="$(cfg_get ws_url '')"
+	CFG_ws_sni="$(cfg_get ws_sni '')"
+	CFG_ws_insecure="$(cfg_get ws_insecure 0)"
+	CFG_ws_fallback_ssh="$(cfg_get ws_fallback_ssh 0)"
 	CFG_use_socks="$(cfg_get use_socks 1)"
 	CFG_socks_host="$(cfg_get socks_host 127.0.0.1)"
 	CFG_socks_port="$(cfg_get socks_port 1085)"
@@ -143,6 +149,30 @@ _is_ifname() {
 	printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$'
 }
 
+_is_ws_url() {
+	printf '%s\n' "$1" | grep -Eq '^wss?://[][A-Za-z0-9._:-]+(/[^[:space:]]*)?$'
+}
+
+ws_url_host() {
+	_u="${1#wss://}"
+	_u="${_u#ws://}"
+	_u="${_u%%/*}"
+	case "$_u" in
+		\[*\]:*) _u="${_u#\[}"; _u="${_u%%\]*}" ;;
+		\[*\])   _u="${_u#\[}"; _u="${_u%\]}" ;;
+		*:*)     _u="${_u%%:*}" ;;
+	esac
+	printf '%s' "$_u"
+}
+
+effective_endpoint_host() {
+	if [ -n "${CFG_vps_host:-}" ]; then
+		printf '%s' "$CFG_vps_host"
+	elif [ "${CFG_transport:-ssh}" = "wss" ] && [ -n "${CFG_ws_url:-}" ]; then
+		ws_url_host "$CFG_ws_url"
+	fi
+}
+
 validate_value() {
 	_k="$1"
 	_v="$2"
@@ -151,8 +181,17 @@ validate_value() {
 		return 1
 	fi
 	case "$_k" in
-		enabled|use_socks|socks_fallback|ipqos_none|tcp_keepalive|log_syslog)
+		enabled|use_socks|socks_fallback|ipqos_none|tcp_keepalive|log_syslog|ws_insecure|ws_fallback_ssh)
 			[ "$_v" = "0" ] || [ "$_v" = "1" ] || { _WRTGATE_LAST_ERR="$_k must be 0 or 1"; return 1; }
+			;;
+		transport)
+			[ "$_v" = "ssh" ] || [ "$_v" = "wss" ] || { _WRTGATE_LAST_ERR="invalid transport (expected ssh or wss)"; return 1; }
+			;;
+		ws_url)
+			[ -z "$_v" ] || _is_ws_url "$_v" || { _WRTGATE_LAST_ERR="invalid ws_url (expected wss://host[:port]/path)"; return 1; }
+			;;
+		ws_sni)
+			[ -z "$_v" ] || _is_host "$_v" || { _WRTGATE_LAST_ERR="invalid ws_sni"; return 1; }
 			;;
 		bind_interface)
 			[ -z "$_v" ] || _is_ifname "$_v" || { _WRTGATE_LAST_ERR="invalid bind_interface"; return 1; }
@@ -225,9 +264,14 @@ validate_value() {
 validate_config() {
 	_WRTGATE_LAST_ERR=""
 	validate_value enabled "$CFG_enabled" || return 1
+	validate_value transport "$CFG_transport" || return 1
 	validate_value vps_host "$CFG_vps_host" || return 1
 	validate_value vps_port "$CFG_vps_port" || return 1
 	validate_value vps_user "$CFG_vps_user" || return 1
+	validate_value ws_url "$CFG_ws_url" || return 1
+	validate_value ws_sni "$CFG_ws_sni" || return 1
+	validate_value ws_insecure "$CFG_ws_insecure" || return 1
+	validate_value ws_fallback_ssh "$CFG_ws_fallback_ssh" || return 1
 	validate_value use_socks "$CFG_use_socks" || return 1
 	validate_value socks_host "$CFG_socks_host" || return 1
 	validate_value socks_port "$CFG_socks_port" || return 1
@@ -462,7 +506,7 @@ classify_error() {
 			printf 'E_FORWARD'
 			return 0
 		fi
-		if grep -qiE 'Connection refused|timed out|No route to host|Network is unreachable|Connection closed|kex_exchange_identification|Could not resolve|Connection reset|Broken pipe|socat\[' "$_errfile"; then
+		if grep -qiE 'Connection refused|timed out|Timeout, server .* not responding|No route to host|Network is unreachable|Connection closed|Connection failed|kex_exchange_identification|Could not resolve|Connection reset|Broken pipe|socat\[|websocket:|EOF' "$_errfile"; then
 			printf 'E_NETWORK'
 			return 0
 		fi
@@ -594,14 +638,15 @@ gen_ssh_config() {
 
 kill_orphans() {
 	_marker="-F $WRTGATE_SSH_CONFIG"
-	# Match processes containing the unique ssh_config path (BusyBox ps /proc scan)
+	_ws_marker="--connected-marker $WRTGATE_CONNECTED_MARKER"
+	# Match processes containing the unique ssh_config or connected-marker path (BusyBox ps /proc scan)
 	for _p in /proc/[0-9]*; do
 		[ -r "$_p/cmdline" ] || continue
 		_pid="${_p##*/}"
 		[ "$_pid" = "$$" ] && continue
 		_cmd="$(tr '\0' ' ' < "$_p/cmdline" 2>/dev/null)"
 		case "$_cmd" in
-			*"$_marker"*)
+			*"$_marker"*|*"$_ws_marker"*)
 				kill "$_pid" 2>/dev/null || true
 				;;
 		esac

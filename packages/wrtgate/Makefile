@@ -100,6 +100,18 @@ define Package/wrtgate/postinst
 			uci set wrtgate.main.socks_fallback='0'
 			_changed=1
 		fi
+		if [ -z "$(uci -q get wrtgate.main.transport || true)" ]; then
+			uci set wrtgate.main.transport='ssh'
+			_changed=1
+		fi
+		if [ -z "$(uci -q get wrtgate.main.ws_insecure || true)" ]; then
+			uci set wrtgate.main.ws_insecure='0'
+			_changed=1
+		fi
+		if [ -z "$(uci -q get wrtgate.main.ws_fallback_ssh || true)" ]; then
+			uci set wrtgate.main.ws_fallback_ssh='0'
+			_changed=1
+		fi
 		[ "$_changed" -eq 1 ] && uci commit wrtgate
 	fi
 	/etc/init.d/wrtgate enable >/dev/null 2>&1 || true

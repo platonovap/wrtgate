@@ -59,16 +59,21 @@ cmd_status() {
 	_has_pw="false"
 	[ -s "$WRTGATE_SECRET_FILE" ] && _has_pw="true"
 	_configured="false"
-	[ -n "$CFG_vps_host" ] && [ "$_has_pw" = "true" ] && _configured="true"
+	if [ "$CFG_transport" = "wss" ]; then
+		[ -n "$CFG_ws_url" ] && [ "$_has_pw" = "true" ] && _configured="true"
+	else
+		[ -n "$CFG_vps_host" ] && [ "$_has_pw" = "true" ] && _configured="true"
+	fi
+	_ep_host="$(effective_endpoint_host)"
 	_luci_url=""
 	_ssh_cmd=""
-	if [ -n "$CFG_vps_host" ]; then
-		_luci_url="http://${CFG_vps_host}:${CFG_remote_luci_port}"
-		_ssh_cmd="ssh -p ${CFG_remote_ssh_port} root@${CFG_vps_host}"
+	if [ -n "$_ep_host" ]; then
+		_luci_url="http://${_ep_host}:${CFG_remote_luci_port}"
+		_ssh_cmd="ssh -p ${CFG_remote_ssh_port} root@${_ep_host}"
 	fi
 
 	if [ "$_json" -eq 1 ]; then
-		printf '{"state":"%s","error":"%s","uptime_s":%s,"since_s":%s,"attempt":%s,"next_retry_in_s":%s,"sessions":%s,"last_ok_epoch":%s,"pid":"%s","enabled":%s,"configured":%s,"has_password":%s,"vps_host":"%s","vps_port":%s,"vps_user":"%s","endpoints":{"luci":"%s","ssh":"%s"},"version":"%s"}\n' \
+		printf '{"state":"%s","error":"%s","uptime_s":%s,"since_s":%s,"attempt":%s,"next_retry_in_s":%s,"sessions":%s,"last_ok_epoch":%s,"pid":"%s","enabled":%s,"configured":%s,"has_password":%s,"transport":"%s","ws_url":"%s","vps_host":"%s","vps_port":%s,"vps_user":"%s","endpoints":{"luci":"%s","ssh":"%s"},"version":"%s"}\n' \
 			"$(_json_escape "$ST_state")" \
 			"$(_json_escape "$ST_error")" \
 			"$_uptime" \
@@ -81,6 +86,8 @@ cmd_status() {
 			"${CFG_enabled:-0}" \
 			"$_configured" \
 			"$_has_pw" \
+			"$(_json_escape "$CFG_transport")" \
+			"$(_json_escape "$CFG_ws_url")" \
 			"$(_json_escape "$CFG_vps_host")" \
 			"${CFG_vps_port:-22}" \
 			"$(_json_escape "$CFG_vps_user")" \
@@ -177,9 +184,14 @@ cmd_config() {
 	_pw_state="$(t cli.unset)"
 	[ -s "$WRTGATE_SECRET_FILE" ] && _pw_state="$(t cli.set)"
 	printf 'enabled=%s\n' "$CFG_enabled"
+	printf 'transport=%s\n' "$CFG_transport"
 	printf 'vps_host=%s\n' "$CFG_vps_host"
 	printf 'vps_port=%s\n' "$CFG_vps_port"
 	printf 'vps_user=%s\n' "$CFG_vps_user"
+	printf 'ws_url=%s\n' "$CFG_ws_url"
+	printf 'ws_sni=%s\n' "$CFG_ws_sni"
+	printf 'ws_insecure=%s\n' "$CFG_ws_insecure"
+	printf 'ws_fallback_ssh=%s\n' "$CFG_ws_fallback_ssh"
 	printf 'password=<%s>\n' "$_pw_state"
 	printf 'use_socks=%s\n' "$CFG_use_socks"
 	printf 'socks_host=%s\n' "$CFG_socks_host"

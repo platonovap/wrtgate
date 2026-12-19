@@ -25,6 +25,9 @@ _cur_state=""
 _eff_socks=""
 _route_fails=0
 _last_cfg_socks=""
+_eff_transport=""
+_last_cfg_transport=""
+_transport_fails=0
 
 _kill_sleep() {
 	if [ -n "$_SLEEP_PID" ]; then
@@ -159,18 +162,36 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		_attempt=0
 		_route_fails=0
 		_eff_socks=""
+		_eff_transport=""
+		_transport_fails=0
 		_set_state "stopped" "" "0" "0" ""
 		isleep_forever
 		continue
 	fi
 
-	if [ -z "$CFG_vps_host" ] || [ ! -s "$WRTGATE_SECRET_FILE" ]; then
+	_is_cfg_ok=0
+	if [ "$CFG_transport" = "wss" ]; then
+		[ -n "$CFG_ws_url" ] && [ -s "$WRTGATE_SECRET_FILE" ] && _is_cfg_ok=1
+	else
+		[ -n "$CFG_vps_host" ] && [ -s "$WRTGATE_SECRET_FILE" ] && _is_cfg_ok=1
+	fi
+	if [ "$_is_cfg_ok" -ne 1 ]; then
 		if [ "$_cur_state" != "unconfigured" ]; then
-			log_msg WARN "Missing vps_host or password secret"
+			if [ "$CFG_transport" = "wss" ]; then
+				log_msg WARN "Missing ws_url or password secret"
+			else
+				log_msg WARN "Missing vps_host or password secret"
+			fi
 		fi
 		_set_state "unconfigured" "" "0" "0" ""
 		isleep_forever
 		continue
+	fi
+
+	if [ -z "$_eff_transport" ] || [ "$_last_cfg_transport" != "$CFG_transport" ] || [ "$CFG_ws_fallback_ssh" != "1" ]; then
+		_eff_transport="$CFG_transport"
+		_last_cfg_transport="$CFG_transport"
+		_transport_fails=0
 	fi
 
 	if [ -z "$_eff_socks" ] || [ "$_last_cfg_socks" != "$CFG_use_socks" ] || [ "$CFG_socks_fallback" != "1" ]; then
@@ -213,23 +234,58 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		_attempt=0
 		_eff_socks=""
 		_route_fails=0
+		_eff_transport=""
+		_transport_fails=0
 		continue
 	fi
 
+	if [ "$_eff_transport" = "wss" ] && [ ! -x "$WRTGATE_TUNNEL_BIN" ]; then
+		if [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
+			log_msg WARN "wrtgate-tunnel not found at ${WRTGATE_TUNNEL_BIN}; falling back to SSH"
+			_eff_transport="ssh"
+			_transport_fails=0
+		else
+			log_msg ERROR "wrtgate-tunnel binary not found at ${WRTGATE_TUNNEL_BIN}"
+			_attempt=$((_attempt + 1))
+			_delay="$(_calc_backoff "$_attempt")"
+			_set_state "waiting" "E_CONFIG" "$_attempt" "$(($(uptime_s) + _delay))" ""
+			isleep "$_delay"
+			continue
+		fi
+	fi
+
 	apply_tcp_mss
-	gen_ssh_config "$_eff_socks"
 	rm -f "$WRTGATE_CONNECTED_MARKER" "$WRTGATE_SSH_ERR"
 	_t0="$(uptime_s)"
 	_LAST_START_TS="$_t0"
 	_set_state "connecting" "" "$_attempt" "0" ""
 	_via="direct"
 	[ "$_eff_socks" = "1" ] && _via="socks5"
-	log_msg INFO "Connecting to ${CFG_vps_user}@${CFG_vps_host}:${CFG_vps_port} via ${_via} (attempt $((_attempt + 1)))"
 
-	_ssh_bin="ssh"
-	[ -x /usr/libexec/ssh-openssh ] && _ssh_bin="/usr/libexec/ssh-openssh"
-	sshpass -f "$WRTGATE_SECRET_FILE" "$_ssh_bin" -F "$WRTGATE_SSH_CONFIG" -N -T wrtgate-target 2>"$WRTGATE_SSH_ERR" &
-	_SSH_PID=$!
+	if [ "$_eff_transport" = "wss" ]; then
+		log_msg INFO "Connecting to ${CFG_ws_url} via wss/${_via} (attempt $((_attempt + 1)))"
+		set -- "$WRTGATE_TUNNEL_BIN" client \
+			--url "$CFG_ws_url" \
+			--secret-file "$WRTGATE_SECRET_FILE" \
+			--connect-timeout "$CFG_connect_timeout" \
+			--keepalive-interval "$CFG_keepalive_interval" \
+			--keepalive-count "$CFG_keepalive_count" \
+			--connected-marker "$WRTGATE_CONNECTED_MARKER" \
+			--forward "${CFG_remote_bind}:${CFG_remote_luci_port}:127.0.0.1:${CFG_local_luci_port}" \
+			--forward "${CFG_remote_bind}:${CFG_remote_ssh_port}:127.0.0.1:${CFG_local_ssh_port}"
+		[ -n "${CFG_ws_sni:-}" ] && set -- "$@" --sni "$CFG_ws_sni"
+		[ "${CFG_ws_insecure:-0}" = "1" ] && set -- "$@" --insecure
+		[ "$_eff_socks" = "1" ] && set -- "$@" --socks5 "${CFG_socks_host}:${CFG_socks_port}"
+		"$@" 2>"$WRTGATE_SSH_ERR" &
+		_SSH_PID=$!
+	else
+		gen_ssh_config "$_eff_socks"
+		log_msg INFO "Connecting to ${CFG_vps_user}@${CFG_vps_host}:${CFG_vps_port} via ${_via} (attempt $((_attempt + 1)))"
+		_ssh_bin="ssh"
+		[ -x /usr/libexec/ssh-openssh ] && _ssh_bin="/usr/libexec/ssh-openssh"
+		sshpass -f "$WRTGATE_SECRET_FILE" "$_ssh_bin" -F "$WRTGATE_SSH_CONFIG" -N -T wrtgate-target 2>"$WRTGATE_SSH_ERR" &
+		_SSH_PID=$!
+	fi
 	write_status "connecting" "" "$_t0" "$_attempt" "0" "$_sessions" "$_last_ok" "$_SSH_PID"
 
 	# Connection confirmation phase
@@ -268,6 +324,8 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		_attempt=0
 		_eff_socks=""
 		_route_fails=0
+		_eff_transport=""
+		_transport_fails=0
 		continue
 	fi
 
@@ -307,6 +365,8 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		_attempt=0
 		_eff_socks=""
 		_route_fails=0
+		_eff_transport=""
+		_transport_fails=0
 		continue
 	fi
 
@@ -338,6 +398,22 @@ while [ "$STOP_REQ" -eq 0 ]; do
 			_attempt=0
 			;;
 		*)
+			if [ "$CFG_transport" = "wss" ] && [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
+				if [ "$_eff_transport" = "ssh" ]; then
+					log_msg INFO "Returning from SSH fallback to WSS transport"
+					_eff_transport="wss"
+					_transport_fails=0
+				elif [ "$_dur" -ge "$CFG_stable_after" ]; then
+					_transport_fails=0
+				else
+					_transport_fails=$((_transport_fails + 1))
+					if [ "$_transport_fails" -ge 3 ]; then
+						log_msg WARN "WSS failed ${_transport_fails} times; temporarily falling back to SSH"
+						_eff_transport="ssh"
+						_transport_fails=0
+					fi
+				fi
+			fi
 			if [ "$_dur" -ge "$CFG_stable_after" ]; then
 				_attempt=0
 				_route_fails=0
@@ -371,6 +447,8 @@ while [ "$STOP_REQ" -eq 0 ]; do
 				if [ "$RELOAD" -eq 1 ]; then
 					_eff_socks=""
 					_route_fails=0
+					_eff_transport=""
+					_transport_fails=0
 				fi
 			fi
 			;;

@@ -21,6 +21,9 @@ OPT_PURGE=0
 OPT_REMOVE_DEPS=0
 OPT_DEFER_RESTART=0
 OPT_PROFILE=""
+OPT_TRANSPORT=""
+OPT_INSTALL_TUNNEL=0
+OPT_TUNNEL_BIN=""
 OPT_UCI_SETS=""
 
 _append_uci_set() {
@@ -114,6 +117,35 @@ while [ $# -gt 0 ]; do
 			shift; [ $# -gt 0 ] || { printf 'Missing --bind-interface value\n' >&2; exit 1; }
 			_append_uci_set "bind_interface=$1"
 			;;
+		--transport)
+			shift; [ $# -gt 0 ] || { printf 'Missing --transport value\n' >&2; exit 1; }
+			OPT_TRANSPORT="$1"
+			_append_uci_set "transport=$1"
+			;;
+		--ws-url)
+			shift; [ $# -gt 0 ] || { printf 'Missing --ws-url value\n' >&2; exit 1; }
+			_append_uci_set "ws_url=$1"
+			;;
+		--ws-sni)
+			shift; [ $# -gt 0 ] || { printf 'Missing --ws-sni value\n' >&2; exit 1; }
+			_append_uci_set "ws_sni=$1"
+			;;
+		--ws-insecure)
+			shift; [ $# -gt 0 ] || { printf 'Missing --ws-insecure value\n' >&2; exit 1; }
+			_append_uci_set "ws_insecure=$1"
+			;;
+		--ws-fallback-ssh)
+			shift; [ $# -gt 0 ] || { printf 'Missing --ws-fallback-ssh value\n' >&2; exit 1; }
+			_append_uci_set "ws_fallback_ssh=$1"
+			;;
+		--tunnel-bin)
+			shift; [ $# -gt 0 ] || { printf 'Missing --tunnel-bin value\n' >&2; exit 1; }
+			OPT_TUNNEL_BIN="$1"
+			OPT_INSTALL_TUNNEL=1
+			;;
+		--install-tunnel)
+			OPT_INSTALL_TUNNEL=1
+			;;
 		--set)
 			shift; [ $# -gt 0 ] || { printf 'Missing --set key=value\n' >&2; exit 1; }
 			case "$1" in
@@ -147,6 +179,13 @@ Usage: sh install.sh [install|upgrade|uninstall|status] [options]
   --vps-port <port>           Set VPS SSH port
   --vps-user <user>           Set VPS SSH username
   --bind-interface <iface>    Bind direct SSH tunnel to WAN interface (e.g. wwan0)
+  --transport <ssh|wss>       Tunnel transport (default: ssh; wss bypasses carrier DPI)
+  --ws-url <wss://...>        WebSocket server URL on VPS (for --transport wss)
+  --ws-sni <host>             Optional TLS SNI override for WSS
+  --ws-insecure <0|1>         Allow self-signed TLS cert for WSS (default: 0)
+  --ws-fallback-ssh <0|1>     Fall back to SSH after 3 WSS failures (safety net)
+  --install-tunnel            Install wrtgate-tunnel binary even if transport=ssh
+  --tunnel-bin <path>         Offline path to wrtgate-tunnel binary
   --set <key=value>           Set any UCI wrtgate.main.<key> option (repeatable)
   --yes, -y                   Skip confirmation prompts
   --force                     Bypass OpenWrt version check
@@ -605,6 +644,47 @@ do_install() {
 
 	migrate_legacy
 
+	# Install standalone wrtgate-tunnel binary when WSS transport is requested or active
+	_need_tunnel="$OPT_INSTALL_TUNNEL"
+	if [ "$OPT_TRANSPORT" = "wss" ]; then
+		_need_tunnel=1
+	elif [ "$_need_tunnel" -eq 0 ] && command -v uci >/dev/null 2>&1; then
+		[ "$(uci -q get wrtgate.main.transport 2>/dev/null || printf 'ssh')" = "wss" ] && _need_tunnel=1
+	fi
+	if [ "$_need_tunnel" -eq 1 ]; then
+		_raw_arch="${WRTGATE_ARCH:-$(uname -m 2>/dev/null || printf 'unknown')}"
+		case "$_raw_arch" in
+			aarch64|arm64) _tarch="arm64" ;;
+			x86_64|amd64)  _tarch="amd64" ;;
+			armv7*|armhf)  _tarch="armv7" ;;
+			mipsel)        _tarch="mipsle" ;;
+			mips)          _tarch="mips" ;;
+			*)
+				printf 'Error: unsupported CPU architecture for wrtgate-tunnel: %s\n' "$_raw_arch" >&2
+				exit 1
+				;;
+		esac
+		_tbin_asset="wrtgate-tunnel-linux-${_tarch}"
+		_tbin_dst="${ROOT_PREFIX}/usr/bin/wrtgate-tunnel"
+		mkdir -p "${ROOT_PREFIX}/usr/bin"
+		if [ -n "$OPT_TUNNEL_BIN" ]; then
+			[ -f "$OPT_TUNNEL_BIN" ] || { printf 'Tunnel binary not found: %s\n' "$OPT_TUNNEL_BIN" >&2; exit 1; }
+			cp -f "$OPT_TUNNEL_BIN" "$_tbin_dst" && chmod 755 "$_tbin_dst"
+		elif [ -n "$LOCAL_BUNDLE" ] && [ -d "$LOCAL_BUNDLE" ] && [ -f "$LOCAL_BUNDLE/$_tbin_asset" ]; then
+			cp -f "$LOCAL_BUNDLE/$_tbin_asset" "$_tbin_dst" && chmod 755 "$_tbin_dst"
+		elif [ -n "$LOCAL_BUNDLE" ] && [ -d "$LOCAL_BUNDLE" ] && [ -f "$LOCAL_BUNDLE/wrtgate-tunnel" ]; then
+			cp -f "$LOCAL_BUNDLE/wrtgate-tunnel" "$_tbin_dst" && chmod 755 "$_tbin_dst"
+		else
+			_t_rel_ver="${_rel_ver:-$(resolve_release_version "$_workdir/latest.html")}"
+			msg step_dl "$_tbin_asset"
+			if ! download_asset "$_tbin_asset" "$_workdir/$_tbin_asset" "$_t_rel_ver"; then
+				msg err_dl "$_tbin_asset"
+				exit 1
+			fi
+			mv -f "$_workdir/$_tbin_asset" "$_tbin_dst" && chmod 755 "$_tbin_dst"
+		fi
+	fi
+
 	# Apply requested profile and UCI overrides (e.g. for remote mobile setup)
 	if [ -n "$OPT_PROFILE" ] || [ -n "$OPT_UCI_SETS" ]; then
 		_common_installed="${ROOT_PREFIX}/usr/libexec/wrtgate/common.sh"
@@ -678,6 +758,7 @@ do_uninstall() {
 
 	[ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" stop >/dev/null 2>&1 || true
 	[ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" disable >/dev/null 2>&1 || true
+	rm -f "${ROOT_PREFIX}/usr/bin/wrtgate-tunnel"
 
 	# Kill any leftover ssh/socat processes matching marker
 	for _p in /proc/[0-9]*; do

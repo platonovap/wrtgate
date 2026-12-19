@@ -209,10 +209,24 @@ assert_eq "uci set vps_port=443" "443" "$(cat "$MOCK_STATE/uci_vps_port")"
 assert_eq "uci set bind_interface=wwan0" "wwan0" "$(cat "$MOCK_STATE/uci_bind_interface")"
 assert_eq "uci set log_level=debug" "debug" "$(cat "$MOCK_STATE/uci_log_level")"
 
+# 2e. Remote WSS transport installation with offline tunnel binary
+printf '#!/bin/sh\necho mock-tunnel\n' > "$TMP_TEST_DIR/mock-tunnel-bin"
+assert_ok "install with WSS transport flags" sh "$INSTALL_SH" install --local "$IPK_DIR/wrtgate_1.0.5-r1_all.ipk" \
+	--no-update --no-deps --no-migrate --no-start --defer-restart --yes --lang en \
+	--transport wss --ws-url "wss://example.com:8443/wrtgate" --ws-sni "example.com" \
+	--ws-insecure 1 --ws-fallback-ssh 1 --tunnel-bin "$TMP_TEST_DIR/mock-tunnel-bin" >/dev/null 2>&1
+assert_eq "uci set transport=wss" "wss" "$(cat "$MOCK_STATE/uci_transport")"
+assert_eq "uci set ws_url" "wss://example.com:8443/wrtgate" "$(cat "$MOCK_STATE/uci_ws_url")"
+assert_eq "uci set ws_sni" "example.com" "$(cat "$MOCK_STATE/uci_ws_sni")"
+assert_eq "uci set ws_insecure=1" "1" "$(cat "$MOCK_STATE/uci_ws_insecure")"
+assert_eq "uci set ws_fallback_ssh=1" "1" "$(cat "$MOCK_STATE/uci_ws_fallback_ssh")"
+assert_ok "wrtgate-tunnel installed" test -x "$ROOT_MOCK/usr/bin/wrtgate-tunnel"
+
 # 3. Uninstall --purge --yes (idempotent)
 assert_ok "uninstall --purge" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
 assert_ok "opkg removed wrtgate" grep -q "remove luci-app-wrtgate wrtgate" "$MOCK_STATE/opkg.log"
 assert_ok "etc/wrtgate purged" test ! -d "$ROOT_MOCK/etc/wrtgate"
+assert_ok "wrtgate-tunnel removed" test ! -f "$ROOT_MOCK/usr/bin/wrtgate-tunnel"
 assert_ok "uninstall idempotent" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
 
 printf 'Results: %d passed, %d failed\n' "$PASS" "$FAIL"

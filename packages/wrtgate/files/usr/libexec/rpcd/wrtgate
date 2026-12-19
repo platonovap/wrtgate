@@ -51,12 +51,17 @@ EOF
 				_has_pw=0
 				[ -s "$WRTGATE_SECRET_FILE" ] && _has_pw=1
 				_configured=0
-				[ -n "$CFG_vps_host" ] && [ "$_has_pw" -eq 1 ] && _configured=1
+				if [ "$CFG_transport" = "wss" ]; then
+					[ -n "$CFG_ws_url" ] && [ "$_has_pw" -eq 1 ] && _configured=1
+				else
+					[ -n "$CFG_vps_host" ] && [ "$_has_pw" -eq 1 ] && _configured=1
+				fi
+				_ep_host="$(effective_endpoint_host)"
 				_luci_url=""
 				_ssh_cmd=""
-				if [ -n "$CFG_vps_host" ]; then
-					_luci_url="http://${CFG_vps_host}:${CFG_remote_luci_port}"
-					_ssh_cmd="ssh -p ${CFG_remote_ssh_port} root@${CFG_vps_host}"
+				if [ -n "$_ep_host" ]; then
+					_luci_url="http://${_ep_host}:${CFG_remote_luci_port}"
+					_ssh_cmd="ssh -p ${CFG_remote_ssh_port} root@${_ep_host}"
 				fi
 
 				json_init
@@ -72,6 +77,8 @@ EOF
 				json_add_boolean "enabled" "${CFG_enabled:-0}"
 				json_add_boolean "configured" "$_configured"
 				json_add_boolean "has_password" "$_has_pw"
+				json_add_string "transport" "$CFG_transport"
+				json_add_string "ws_url" "$CFG_ws_url"
 				json_add_string "vps_host" "$CFG_vps_host"
 				json_add_int "vps_port" "${CFG_vps_port:-22}"
 				json_add_string "vps_user" "$CFG_vps_user"
@@ -82,14 +89,20 @@ EOF
 				json_close_object
 				json_add_string "version" "$WRTGATE_VERSION"
 				json_add_array "missing_deps"
-				if [ ! -x "${WRTGATE_SSH_OPENSSH_BIN:-/usr/libexec/ssh-openssh}" ] && { ! command -v ssh >/dev/null 2>&1 || ssh -V 2>&1 | grep -qi dropbear; }; then
-					json_add_string "" "openssh-client"
-				fi
-				if ! command -v sshpass >/dev/null 2>&1; then
-					json_add_string "" "sshpass"
-				fi
-				if ! command -v socat >/dev/null 2>&1; then
-					json_add_string "" "socat"
+				if [ "$CFG_transport" = "wss" ]; then
+					if [ ! -x "$WRTGATE_TUNNEL_BIN" ]; then
+						json_add_string "" "wrtgate-tunnel"
+					fi
+				else
+					if [ ! -x "${WRTGATE_SSH_OPENSSH_BIN:-/usr/libexec/ssh-openssh}" ] && { ! command -v ssh >/dev/null 2>&1 || ssh -V 2>&1 | grep -qi dropbear; }; then
+						json_add_string "" "openssh-client"
+					fi
+					if ! command -v sshpass >/dev/null 2>&1; then
+						json_add_string "" "sshpass"
+					fi
+					if ! command -v socat >/dev/null 2>&1; then
+						json_add_string "" "socat"
+					fi
 				fi
 				json_close_array
 				json_dump
