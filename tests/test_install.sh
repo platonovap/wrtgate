@@ -150,6 +150,20 @@ assert_ok "opkg installed downloaded wrtgate .ipk" grep -q "install .*wrtgate_1.
 assert_ok "opkg installed downloaded luci .ipk" grep -q "install .*luci-app-wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
 rm -f "$MOCK_BIN/uclient-fetch"
 
+# 2d. Remote mobile parameters passed to install.sh
+assert_ok "install with mobile params" sh "$INSTALL_SH" install --local "$IPK_DIR/wrtgate_1.0.3-r1_all.ipk" \
+	--no-update --no-deps --no-migrate --no-start --defer-restart --yes --lang en \
+	--profile mobile --use-socks 0 --socks-fallback 1 --tcp-mss 1200 --tcp-keepalive 0 \
+	--vps-port 443 --bind-interface wwan0 --set log_level=debug >/dev/null 2>&1
+assert_eq "uci set profile=mobile" "mobile" "$(cat "$MOCK_STATE/uci_profile")"
+assert_eq "uci set use_socks=0" "0" "$(cat "$MOCK_STATE/uci_use_socks")"
+assert_eq "uci set socks_fallback=1" "1" "$(cat "$MOCK_STATE/uci_socks_fallback")"
+assert_eq "uci set tcp_mss=1200" "1200" "$(cat "$MOCK_STATE/uci_tcp_mss")"
+assert_eq "uci set tcp_keepalive=0" "0" "$(cat "$MOCK_STATE/uci_tcp_keepalive")"
+assert_eq "uci set vps_port=443" "443" "$(cat "$MOCK_STATE/uci_vps_port")"
+assert_eq "uci set bind_interface=wwan0" "wwan0" "$(cat "$MOCK_STATE/uci_bind_interface")"
+assert_eq "uci set log_level=debug" "debug" "$(cat "$MOCK_STATE/uci_log_level")"
+
 # 3. Uninstall --purge --yes (idempotent)
 assert_ok "uninstall --purge" sh "$INSTALL_SH" uninstall --purge --yes --lang en >/dev/null
 assert_ok "opkg removed wrtgate" grep -q "remove luci-app-wrtgate wrtgate" "$MOCK_STATE/opkg.log"

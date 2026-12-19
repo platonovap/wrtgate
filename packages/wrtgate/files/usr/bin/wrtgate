@@ -184,6 +184,8 @@ cmd_config() {
 	printf 'use_socks=%s\n' "$CFG_use_socks"
 	printf 'socks_host=%s\n' "$CFG_socks_host"
 	printf 'socks_port=%s\n' "$CFG_socks_port"
+	printf 'socks_fallback=%s\n' "$CFG_socks_fallback"
+	printf 'bind_interface=%s\n' "$CFG_bind_interface"
 	printf 'remote_luci_port=%s\n' "$CFG_remote_luci_port"
 	printf 'remote_ssh_port=%s\n' "$CFG_remote_ssh_port"
 	printf 'local_luci_port=%s\n' "$CFG_local_luci_port"
@@ -198,6 +200,8 @@ cmd_config() {
 	printf 'backoff_max=%s\n' "$CFG_backoff_max"
 	printf 'stable_after=%s\n' "$CFG_stable_after"
 	printf 'ipqos_none=%s\n' "$CFG_ipqos_none"
+	printf 'tcp_keepalive=%s\n' "$CFG_tcp_keepalive"
+	printf 'tcp_mss=%s\n' "$CFG_tcp_mss"
 	printf 'log_max_kb=%s\n' "$CFG_log_max_kb"
 	printf 'log_level=%s\n' "$CFG_log_level"
 	printf 'log_syslog=%s\n' "$CFG_log_syslog"
@@ -221,7 +225,7 @@ cmd_set() {
 	fi
 	uci set "${WRTGATE_UCI_PKG}.main.${_key}=${_val}"
 	case "$_key" in
-		keepalive_interval|keepalive_count|connect_timeout|backoff_min|backoff_max|stable_after|ipqos_none)
+		keepalive_interval|keepalive_count|connect_timeout|backoff_min|backoff_max|stable_after|ipqos_none|tcp_keepalive|tcp_mss|socks_fallback)
 			[ "$CFG_profile" != "custom" ] && uci set "${WRTGATE_UCI_PKG}.main.profile=custom"
 			;;
 	esac

@@ -22,6 +22,9 @@ _attempt=0
 _sessions=0
 _last_ok=0
 _cur_state=""
+_eff_socks=""
+_route_fails=0
+_last_cfg_socks=""
 
 _kill_sleep() {
 	if [ -n "$_SLEEP_PID" ]; then
@@ -37,6 +40,7 @@ _on_term() {
 		kill "$_SSH_PID" 2>/dev/null || true
 	fi
 	kill_orphans
+	cleanup_tcp_mss
 	rm -f "$WRTGATE_CONNECTED_MARKER" "$WRTGATE_SSH_ERR"
 	write_status "stopped" "" "$(uptime_s)" "0" "0" "$_sessions" "$_last_ok" ""
 	log_msg INFO "Supervisor stopped"
@@ -151,7 +155,10 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		if [ "$_cur_state" != "stopped" ]; then
 			log_msg INFO "Service disabled (enabled=0)"
 		fi
+		cleanup_tcp_mss
 		_attempt=0
+		_route_fails=0
+		_eff_socks=""
 		_set_state "stopped" "" "0" "0" ""
 		isleep_forever
 		continue
@@ -166,16 +173,30 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		continue
 	fi
 
-	if [ "$CFG_use_socks" = "1" ]; then
+	if [ -z "$_eff_socks" ] || [ "$_last_cfg_socks" != "$CFG_use_socks" ] || [ "$CFG_socks_fallback" != "1" ]; then
+		_eff_socks="$CFG_use_socks"
+		_last_cfg_socks="$CFG_use_socks"
+		_route_fails=0
+	fi
+
+	if [ "$_eff_socks" = "1" ]; then
 		if ! listening "$CFG_socks_host" "$CFG_socks_port"; then
-			if [ "$_cur_state" != "proxy_unavailable" ]; then
-				log_msg WARN "Local SOCKS5 proxy ${CFG_socks_host}:${CFG_socks_port} unavailable"
-				_set_state "proxy_unavailable" "E_NOPROXY" "$_attempt" "0" ""
+			if [ "$CFG_socks_fallback" = "1" ] && has_default_route; then
+				log_msg WARN "Local SOCKS5 proxy ${CFG_socks_host}:${CFG_socks_port} unavailable; falling back to direct connection"
+				_eff_socks="0"
+				_route_fails=0
+			else
+				if [ "$_cur_state" != "proxy_unavailable" ]; then
+					log_msg WARN "Local SOCKS5 proxy ${CFG_socks_host}:${CFG_socks_port} unavailable"
+					_set_state "proxy_unavailable" "E_NOPROXY" "$_attempt" "0" ""
+				fi
+				isleep "$WRTGATE_PROXY_POLL"
+				continue
 			fi
-			isleep "$WRTGATE_PROXY_POLL"
-			continue
 		fi
-	else
+	fi
+
+	if [ "$_eff_socks" != "1" ]; then
 		if ! has_default_route; then
 			if [ "$_cur_state" != "waiting" ]; then
 				log_msg WARN "No default route available"
@@ -190,15 +211,20 @@ while [ "$STOP_REQ" -eq 0 ]; do
 	[ "$STOP_REQ" -eq 0 ] || break
 	if [ "$RELOAD" -eq 1 ]; then
 		_attempt=0
+		_eff_socks=""
+		_route_fails=0
 		continue
 	fi
 
-	gen_ssh_config
+	apply_tcp_mss
+	gen_ssh_config "$_eff_socks"
 	rm -f "$WRTGATE_CONNECTED_MARKER" "$WRTGATE_SSH_ERR"
 	_t0="$(uptime_s)"
 	_LAST_START_TS="$_t0"
 	_set_state "connecting" "" "$_attempt" "0" ""
-	log_msg INFO "Connecting to ${CFG_vps_user}@${CFG_vps_host}:${CFG_vps_port} (attempt $((_attempt + 1)))"
+	_via="direct"
+	[ "$_eff_socks" = "1" ] && _via="socks5"
+	log_msg INFO "Connecting to ${CFG_vps_user}@${CFG_vps_host}:${CFG_vps_port} via ${_via} (attempt $((_attempt + 1)))"
 
 	_ssh_bin="ssh"
 	[ -x /usr/libexec/ssh-openssh ] && _ssh_bin="/usr/libexec/ssh-openssh"
@@ -240,6 +266,8 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		wait "$_SSH_PID" 2>/dev/null || true
 		kill_orphans
 		_attempt=0
+		_eff_socks=""
+		_route_fails=0
 		continue
 	fi
 
@@ -277,6 +305,8 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		kill_orphans
 		rm -f "$WRTGATE_CONNECTED_MARKER"
 		_attempt=0
+		_eff_socks=""
+		_route_fails=0
 		continue
 	fi
 
@@ -310,6 +340,20 @@ while [ "$STOP_REQ" -eq 0 ]; do
 		*)
 			if [ "$_dur" -ge "$CFG_stable_after" ]; then
 				_attempt=0
+				_route_fails=0
+			elif [ "$_code" != "E_FORWARD" ]; then
+				_route_fails=$((_route_fails + 1))
+				if [ "$CFG_socks_fallback" = "1" ] && [ "$_route_fails" -ge 3 ]; then
+					if [ "$_eff_socks" = "1" ] && has_default_route; then
+						log_msg WARN "SOCKS5 failed ${_route_fails} times; switching to direct connection"
+						_eff_socks="0"
+						_route_fails=0
+					elif [ "$_eff_socks" = "0" ] && listening "$CFG_socks_host" "$CFG_socks_port"; then
+						log_msg WARN "Direct connection failed ${_route_fails} times; switching to SOCKS5 proxy"
+						_eff_socks="1"
+						_route_fails=0
+					fi
+				fi
 			fi
 			_attempt=$((_attempt + 1))
 			_delay="$(_calc_backoff "$_attempt")"
@@ -324,6 +368,10 @@ while [ "$STOP_REQ" -eq 0 ]; do
 			isleep "$_delay"
 			if [ "$RELOAD" -eq 1 ] || [ "$RETRY_NOW" -eq 1 ]; then
 				_attempt=0
+				if [ "$RELOAD" -eq 1 ]; then
+					_eff_socks=""
+					_route_fails=0
+				fi
 			fi
 			;;
 	esac

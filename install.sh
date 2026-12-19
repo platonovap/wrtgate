@@ -19,6 +19,19 @@ OPT_YES=0
 OPT_FORCE=0
 OPT_PURGE=0
 OPT_REMOVE_DEPS=0
+OPT_DEFER_RESTART=0
+OPT_PROFILE=""
+OPT_UCI_SETS=""
+
+_append_uci_set() {
+	_pair="$1"
+	if [ -n "$OPT_UCI_SETS" ]; then
+		OPT_UCI_SETS="${OPT_UCI_SETS}
+${_pair}"
+	else
+		OPT_UCI_SETS="${_pair}"
+	fi
+}
 
 # Testability overrides
 ROOT_PREFIX="${WRTGATE_ROOT_PREFIX:-}"
@@ -64,6 +77,50 @@ while [ $# -gt 0 ]; do
 		--no-start)   NO_START=1 ;;
 		--no-update)  NO_UPDATE=1 ;;
 		--no-deps)    NO_DEPS=1 ;;
+		--defer-restart) OPT_DEFER_RESTART=1 ;;
+		--profile)
+			shift; [ $# -gt 0 ] || { printf 'Missing --profile value\n' >&2; exit 1; }
+			OPT_PROFILE="$1"
+			;;
+		--use-socks)
+			shift; [ $# -gt 0 ] || { printf 'Missing --use-socks value\n' >&2; exit 1; }
+			_append_uci_set "use_socks=$1"
+			;;
+		--socks-fallback)
+			shift; [ $# -gt 0 ] || { printf 'Missing --socks-fallback value\n' >&2; exit 1; }
+			_append_uci_set "socks_fallback=$1"
+			;;
+		--tcp-mss)
+			shift; [ $# -gt 0 ] || { printf 'Missing --tcp-mss value\n' >&2; exit 1; }
+			_append_uci_set "tcp_mss=$1"
+			;;
+		--tcp-keepalive)
+			shift; [ $# -gt 0 ] || { printf 'Missing --tcp-keepalive value\n' >&2; exit 1; }
+			_append_uci_set "tcp_keepalive=$1"
+			;;
+		--vps-host)
+			shift; [ $# -gt 0 ] || { printf 'Missing --vps-host value\n' >&2; exit 1; }
+			_append_uci_set "vps_host=$1"
+			;;
+		--vps-port)
+			shift; [ $# -gt 0 ] || { printf 'Missing --vps-port value\n' >&2; exit 1; }
+			_append_uci_set "vps_port=$1"
+			;;
+		--vps-user)
+			shift; [ $# -gt 0 ] || { printf 'Missing --vps-user value\n' >&2; exit 1; }
+			_append_uci_set "vps_user=$1"
+			;;
+		--bind-interface)
+			shift; [ $# -gt 0 ] || { printf 'Missing --bind-interface value\n' >&2; exit 1; }
+			_append_uci_set "bind_interface=$1"
+			;;
+		--set)
+			shift; [ $# -gt 0 ] || { printf 'Missing --set key=value\n' >&2; exit 1; }
+			case "$1" in
+				*=*) _append_uci_set "$1" ;;
+				*) printf 'Invalid --set argument (expected key=value): %s\n' "$1" >&2; exit 1 ;;
+			esac
+			;;
 		--yes|-y)     OPT_YES=1 ;;
 		--force)      OPT_FORCE=1 ;;
 		--purge)      OPT_PURGE=1 ;;
@@ -80,6 +137,17 @@ Usage: sh install.sh [install|upgrade|uninstall|status] [options]
   --no-start                  Do not start service after install
   --no-update                 Skip opkg/apk package index update
   --no-deps                   Install WrtGate without installing dependencies
+  --defer-restart             Restart service asynchronously after exit (safe over SSH tunnel)
+  --profile <mobile|standard> Apply connection profile after install
+  --use-socks <0|1>           Enable/disable local SOCKS5 proxy
+  --socks-fallback <0|1>      Auto-switch between SOCKS5 and direct on failures
+  --tcp-mss <0|536..1460>     Clamp TCP MSS (0=off, 1200 recommended for mobile)
+  --tcp-keepalive <0|1>       Enable/disable kernel TCPKeepAlive
+  --vps-host <host>           Set VPS host/IP
+  --vps-port <port>           Set VPS SSH port
+  --vps-user <user>           Set VPS SSH username
+  --bind-interface <iface>    Bind direct SSH tunnel to WAN interface (e.g. wwan0)
+  --set <key=value>           Set any UCI wrtgate.main.<key> option (repeatable)
   --yes, -y                   Skip confirmation prompts
   --force                     Bypass OpenWrt version check
   --purge                     (uninstall) Remove config, secret, known_hosts, logs
@@ -489,6 +557,8 @@ do_install() {
 
 	msg step_inst
 	_inst_count=0
+	WRTGATE_DEFER_RESTART=1
+	export WRTGATE_DEFER_RESTART
 	if [ "$_pm" = "apk" ]; then
 		for _f in "$_workdir"/wrtgate-*.apk "$_workdir"/luci-app-wrtgate-*.apk; do
 			[ -f "$_f" ] || continue
@@ -525,6 +595,46 @@ do_install() {
 
 	migrate_legacy
 
+	# Apply requested profile and UCI overrides (e.g. for remote mobile setup)
+	if [ -n "$OPT_PROFILE" ] || [ -n "$OPT_UCI_SETS" ]; then
+		_common_installed="${ROOT_PREFIX}/usr/libexec/wrtgate/common.sh"
+		if [ -n "$OPT_PROFILE" ]; then
+			if [ -r "$_common_installed" ]; then
+				(
+					# shellcheck source=/dev/null
+					. "$_common_installed"
+					apply_profile "$OPT_PROFILE"
+				) || { printf 'Failed to apply profile: %s\n' "$OPT_PROFILE" >&2; exit 1; }
+			else
+				uci set "wrtgate.main.profile=$OPT_PROFILE"
+				uci commit wrtgate
+			fi
+		fi
+		if [ -n "$OPT_UCI_SETS" ]; then
+			_uci_applied=0
+			while IFS= read -r _pair; do
+				[ -n "$_pair" ] || continue
+				_uk="${_pair%%=*}"
+				_uv="${_pair#*=}"
+				if [ -r "$_common_installed" ]; then
+					if ! (
+						# shellcheck source=/dev/null
+						. "$_common_installed"
+						validate_value "$_uk" "$_uv"
+					); then
+						printf 'Invalid option: %s=%s\n' "$_uk" "$_uv" >&2
+						exit 1
+					fi
+				fi
+				uci set "wrtgate.main.${_uk}=${_uv}"
+				_uci_applied=1
+			done <<EOF_SETS
+$OPT_UCI_SETS
+EOF_SETS
+			[ "$_uci_applied" -eq 1 ] && uci commit wrtgate
+		fi
+	fi
+
 	msg step_fin
 	[ -x "$INIT_SCRIPT" ] && "$INIT_SCRIPT" enable >/dev/null 2>&1 || true
 	[ -x "${ROOT_PREFIX}/etc/init.d/rpcd" ] && "${ROOT_PREFIX}/etc/init.d/rpcd" reload >/dev/null 2>&1 || true
@@ -532,7 +642,13 @@ do_install() {
 
 	if [ "$NO_START" -eq 0 ] && [ -x "$INIT_SCRIPT" ]; then
 		_en="$(uci -q get wrtgate.main.enabled 2>/dev/null || printf '0')"
-		[ "$_en" = "1" ] && "$INIT_SCRIPT" restart >/dev/null 2>&1 || true
+		if [ "$_en" = "1" ]; then
+			if [ "$OPT_DEFER_RESTART" -eq 1 ] || [ -n "${SSH_CONNECTION:-}" ]; then
+				(sleep 2; "$INIT_SCRIPT" restart) >/dev/null 2>&1 </dev/null &
+			else
+				"$INIT_SCRIPT" restart >/dev/null 2>&1 || true
+			fi
+		fi
 	fi
 
 	_lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null || printf '192.168.1.1')"

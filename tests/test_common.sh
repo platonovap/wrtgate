@@ -186,10 +186,30 @@ assert_ok "ssh_config has RemoteForward 8088" grep -q "RemoteForward 0.0.0.0:808
 CFG_host_key_check="tofu"
 CFG_use_socks="0"
 CFG_ipqos_none="0"
+CFG_tcp_keepalive="0"
+CFG_bind_interface="wwan0"
 gen_ssh_config
 assert_ok "ssh_config tofu accept-new" grep -q "StrictHostKeyChecking accept-new" "$WRTGATE_SSH_CONFIG"
 assert_fail "ssh_config no_socks omits ProxyCommand" grep -q "ProxyCommand" "$WRTGATE_SSH_CONFIG"
 assert_fail "ssh_config ipqos_none=0 omits IPQoS none" grep -q "IPQoS none" "$WRTGATE_SSH_CONFIG"
+assert_ok "ssh_config tcp_keepalive=0 sets TCPKeepAlive no" grep -q "TCPKeepAlive no" "$WRTGATE_SSH_CONFIG"
+assert_ok "ssh_config direct sets BindInterface wwan0" grep -q "BindInterface wwan0" "$WRTGATE_SSH_CONFIG"
+
+# Override socks=1 skips BindInterface and adds ProxyCommand
+gen_ssh_config 1
+assert_ok "ssh_config override socks=1 adds ProxyCommand" grep -q "ProxyCommand socat" "$WRTGATE_SSH_CONFIG"
+assert_fail "ssh_config override socks=1 omits BindInterface" grep -q "BindInterface" "$WRTGATE_SSH_CONFIG"
+
+# Validation for new mobile options
+assert_ok "validate tcp_mss=1200" validate_value tcp_mss 1200
+assert_ok "validate tcp_mss=0" validate_value tcp_mss 0
+assert_fail "validate tcp_mss=100 (too low)" validate_value tcp_mss 100
+assert_fail "validate tcp_mss=2000 (too high)" validate_value tcp_mss 2000
+assert_ok "validate tcp_keepalive=0" validate_value tcp_keepalive 0
+assert_ok "validate socks_fallback=1" validate_value socks_fallback 1
+assert_ok "validate bind_interface=wwan0" validate_value bind_interface wwan0
+assert_ok "validate bind_interface empty" validate_value bind_interface ""
+assert_fail "validate bind_interface invalid" validate_value bind_interface "bad;iface"
 
 # 6. Log rotation
 CFG_log_max_kb=16

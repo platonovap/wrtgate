@@ -34,3 +34,4 @@ Thumbs.db
 .idea/
 task.md
 ssh.sh
+scripts/update_router.sh

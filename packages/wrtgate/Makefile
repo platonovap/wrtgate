@@ -85,10 +85,28 @@ define Package/wrtgate/postinst
 			[ -n "$(uci -q get wrtgate.main.ipqos_none || true)" ] || uci set wrtgate.main.ipqos_none='1'
 			uci commit wrtgate
 		fi
+		# Populate new mobile-hardening options if missing (without overwriting existing values)
+		_prof="$(uci -q get wrtgate.main.profile || printf 'mobile')"
+		_changed=0
+		if [ -z "$(uci -q get wrtgate.main.tcp_mss || true)" ]; then
+			[ "$_prof" = "standard" ] && uci set wrtgate.main.tcp_mss='0' || uci set wrtgate.main.tcp_mss='1200'
+			_changed=1
+		fi
+		if [ -z "$(uci -q get wrtgate.main.tcp_keepalive || true)" ]; then
+			[ "$_prof" = "standard" ] && uci set wrtgate.main.tcp_keepalive='1' || uci set wrtgate.main.tcp_keepalive='0'
+			_changed=1
+		fi
+		if [ -z "$(uci -q get wrtgate.main.socks_fallback || true)" ]; then
+			uci set wrtgate.main.socks_fallback='0'
+			_changed=1
+		fi
+		[ "$_changed" -eq 1 ] && uci commit wrtgate
 	fi
 	/etc/init.d/wrtgate enable >/dev/null 2>&1 || true
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
-	[ "$(uci -q get wrtgate.main.enabled 2>/dev/null || printf '0')" = "1" ] && /etc/init.d/wrtgate restart >/dev/null 2>&1 || true
+	if [ "$${WRTGATE_DEFER_RESTART:-0}" != "1" ]; then
+		[ "$(uci -q get wrtgate.main.enabled 2>/dev/null || printf '0')" = "1" ] && /etc/init.d/wrtgate restart >/dev/null 2>&1 || true
+	fi
 }
 exit 0
 endef

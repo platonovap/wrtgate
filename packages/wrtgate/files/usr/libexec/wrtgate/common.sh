@@ -40,6 +40,8 @@ load_config() {
 	CFG_use_socks="$(cfg_get use_socks 1)"
 	CFG_socks_host="$(cfg_get socks_host 127.0.0.1)"
 	CFG_socks_port="$(cfg_get socks_port 1085)"
+	CFG_socks_fallback="$(cfg_get socks_fallback 0)"
+	CFG_bind_interface="$(cfg_get bind_interface '')"
 	CFG_remote_luci_port="$(cfg_get remote_luci_port 8088)"
 	CFG_remote_ssh_port="$(cfg_get remote_ssh_port 2222)"
 	CFG_lang="$(cfg_get lang auto)"
@@ -55,6 +57,8 @@ load_config() {
 	CFG_backoff_max="$(cfg_get backoff_max 60)"
 	CFG_stable_after="$(cfg_get stable_after 60)"
 	CFG_ipqos_none="$(cfg_get ipqos_none 1)"
+	CFG_tcp_keepalive="$(cfg_get tcp_keepalive 0)"
+	CFG_tcp_mss="$(cfg_get tcp_mss 1200)"
 	CFG_log_max_kb="$(cfg_get log_max_kb 64)"
 	CFG_log_level="$(cfg_get log_level info)"
 	CFG_log_syslog="$(cfg_get log_syslog 0)"
@@ -135,6 +139,10 @@ _is_remote_bind() {
 	[ "$1" = "*" ] || _is_ipv4 "$1"
 }
 
+_is_ifname() {
+	printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$'
+}
+
 validate_value() {
 	_k="$1"
 	_v="$2"
@@ -143,8 +151,14 @@ validate_value() {
 		return 1
 	fi
 	case "$_k" in
-		enabled|use_socks|ipqos_none|log_syslog)
+		enabled|use_socks|socks_fallback|ipqos_none|tcp_keepalive|log_syslog)
 			[ "$_v" = "0" ] || [ "$_v" = "1" ] || { _WRTGATE_LAST_ERR="$_k must be 0 or 1"; return 1; }
+			;;
+		bind_interface)
+			[ -z "$_v" ] || _is_ifname "$_v" || { _WRTGATE_LAST_ERR="invalid bind_interface"; return 1; }
+			;;
+		tcp_mss)
+			[ "$_v" = "0" ] || _is_uint "$_v" 536 1460 || { _WRTGATE_LAST_ERR="invalid tcp_mss (0 or 536..1460)"; return 1; }
 			;;
 		profile)
 			case "$_v" in
@@ -217,6 +231,8 @@ validate_config() {
 	validate_value use_socks "$CFG_use_socks" || return 1
 	validate_value socks_host "$CFG_socks_host" || return 1
 	validate_value socks_port "$CFG_socks_port" || return 1
+	validate_value socks_fallback "$CFG_socks_fallback" || return 1
+	validate_value bind_interface "$CFG_bind_interface" || return 1
 	validate_value remote_luci_port "$CFG_remote_luci_port" || return 1
 	validate_value remote_ssh_port "$CFG_remote_ssh_port" || return 1
 	validate_value lang "$CFG_lang" || return 1
@@ -232,6 +248,8 @@ validate_config() {
 	validate_value backoff_max "$CFG_backoff_max" || return 1
 	validate_value stable_after "$CFG_stable_after" || return 1
 	validate_value ipqos_none "$CFG_ipqos_none" || return 1
+	validate_value tcp_keepalive "$CFG_tcp_keepalive" || return 1
+	validate_value tcp_mss "$CFG_tcp_mss" || return 1
 	validate_value log_max_kb "$CFG_log_max_kb" || return 1
 	validate_value log_level "$CFG_log_level" || return 1
 	validate_value log_syslog "$CFG_log_syslog" || return 1
@@ -452,9 +470,76 @@ classify_error() {
 	printf 'E_UNKNOWN'
 }
 
+# --- TCP MSS / MTU clamping (mobile PMTUD blackhole protection) ---
+
+cleanup_tcp_mss() {
+	[ "${WRTGATE_SKIP_MSS:-0}" = "1" ] && return 0
+	if command -v nft >/dev/null 2>&1; then
+		nft delete table inet wrtgate 2>/dev/null || true
+	fi
+	if command -v iptables >/dev/null 2>&1; then
+		iptables -t mangle -D OUTPUT -j WRTGATE_MSS 2>/dev/null || true
+		iptables -t mangle -F WRTGATE_MSS 2>/dev/null || true
+		iptables -t mangle -X WRTGATE_MSS 2>/dev/null || true
+	fi
+}
+
+apply_tcp_mss() {
+	[ "${WRTGATE_SKIP_MSS:-0}" = "1" ] && return 0
+	_mss="${CFG_tcp_mss:-0}"
+	if [ -z "$_mss" ] || [ "$_mss" -eq 0 ] 2>/dev/null; then
+		cleanup_tcp_mss
+		return 0
+	fi
+	if [ -w /proc/sys/net/ipv4/tcp_mtu_probing ]; then
+		printf '1\n' > /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || true
+	fi
+	if command -v nft >/dev/null 2>&1; then
+		nft delete table inet wrtgate 2>/dev/null || true
+		if nft -f - <<EOF 2>/dev/null
+table inet wrtgate {
+	chain output {
+		type filter hook output priority mangle; policy accept;
+		oifname != "lo" tcp flags syn / syn,rst tcp option maxseg size set ${_mss}
+	}
+	chain prerouting {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname != "lo" fib daddr type local tcp flags syn / syn,rst tcp option maxseg size set ${_mss}
+	}
+}
+EOF
+		then
+			log_msg DEBUG "Applied nftables TCP MSS clamp (${_mss})"
+			return 0
+		fi
+		# Fallback if fib expression is unavailable in kernel
+		nft delete table inet wrtgate 2>/dev/null || true
+		if nft -f - <<EOF 2>/dev/null
+table inet wrtgate {
+	chain output {
+		type filter hook output priority mangle; policy accept;
+		oifname != "lo" tcp flags syn / syn,rst tcp option maxseg size set ${_mss}
+	}
+}
+EOF
+		then
+			log_msg DEBUG "Applied nftables output TCP MSS clamp (${_mss})"
+			return 0
+		fi
+	fi
+	if command -v iptables >/dev/null 2>&1; then
+		iptables -t mangle -N WRTGATE_MSS 2>/dev/null || iptables -t mangle -F WRTGATE_MSS 2>/dev/null || true
+		iptables -t mangle -A WRTGATE_MSS ! -o lo -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$_mss" 2>/dev/null || true
+		iptables -t mangle -C OUTPUT -j WRTGATE_MSS 2>/dev/null || iptables -t mangle -I OUTPUT 1 -j WRTGATE_MSS 2>/dev/null || true
+		log_msg DEBUG "Applied iptables TCP MSS clamp (${_mss})"
+	fi
+	return 0
+}
+
 # --- SSH config generation ---
 
 gen_ssh_config() {
+	_eff_socks="${1:-$CFG_use_socks}"
 	[ -d "$WRTGATE_RUN_DIR" ] || { mkdir -p "$WRTGATE_RUN_DIR" && chmod 700 "$WRTGATE_RUN_DIR"; }
 	if [ "$CFG_host_key_check" = "tofu" ]; then
 		_strict="accept-new"
@@ -462,6 +547,11 @@ gen_ssh_config() {
 	else
 		_strict="no"
 		_kh_file="/dev/null"
+	fi
+	if [ "${CFG_tcp_keepalive:-0}" = "1" ]; then
+		_tcp_ka="yes"
+	else
+		_tcp_ka="no"
 	fi
 
 	_tmp="${WRTGATE_SSH_CONFIG}.tmp.$$"
@@ -479,7 +569,8 @@ gen_ssh_config() {
 		printf '    ServerAliveInterval %s\n' "$CFG_keepalive_interval"
 		printf '    ServerAliveCountMax %s\n' "$CFG_keepalive_count"
 		printf '    ConnectTimeout %s\n' "$CFG_connect_timeout"
-		printf '    TCPKeepAlive yes\n'
+		printf '    TCPKeepAlive %s\n' "$_tcp_ka"
+		printf '    Compression no\n'
 		if [ "${CFG_ipqos_none:-1}" = "1" ]; then
 			# Some mobile/carrier networks mishandle the DSCP mark ssh sets by default
 			printf '    IPQoS none\n'
@@ -491,8 +582,10 @@ gen_ssh_config() {
 		printf '    ControlMaster no\n'
 		printf '    PermitLocalCommand yes\n'
 		printf '    LocalCommand touch %s\n' "$WRTGATE_CONNECTED_MARKER"
-		if [ "$CFG_use_socks" = "1" ]; then
+		if [ "$_eff_socks" = "1" ]; then
 			printf '    ProxyCommand socat - SOCKS5:%s:%%h:%%p,socksport=%s\n' "$CFG_socks_host" "$CFG_socks_port"
+		elif [ -n "${CFG_bind_interface:-}" ]; then
+			printf '    BindInterface %s\n' "$CFG_bind_interface"
 		fi
 		printf '    RemoteForward %s:%s 127.0.0.1:%s\n' "$CFG_remote_bind" "$CFG_remote_luci_port" "$CFG_local_luci_port"
 		printf '    RemoteForward %s:%s 127.0.0.1:%s\n' "$CFG_remote_bind" "$CFG_remote_ssh_port" "$CFG_local_ssh_port"
@@ -527,6 +620,9 @@ apply_profile() {
 			uci set "${WRTGATE_UCI_PKG}.main.backoff_max=60"
 			uci set "${WRTGATE_UCI_PKG}.main.stable_after=60"
 			uci set "${WRTGATE_UCI_PKG}.main.ipqos_none=1"
+			uci set "${WRTGATE_UCI_PKG}.main.tcp_keepalive=0"
+			uci set "${WRTGATE_UCI_PKG}.main.tcp_mss=1200"
+			uci set "${WRTGATE_UCI_PKG}.main.socks_fallback=0"
 			;;
 		standard)
 			uci set "${WRTGATE_UCI_PKG}.main.profile=standard"
@@ -537,6 +633,9 @@ apply_profile() {
 			uci set "${WRTGATE_UCI_PKG}.main.backoff_max=300"
 			uci set "${WRTGATE_UCI_PKG}.main.stable_after=60"
 			uci set "${WRTGATE_UCI_PKG}.main.ipqos_none=0"
+			uci set "${WRTGATE_UCI_PKG}.main.tcp_keepalive=1"
+			uci set "${WRTGATE_UCI_PKG}.main.tcp_mss=0"
+			uci set "${WRTGATE_UCI_PKG}.main.socks_fallback=0"
 			;;
 		*)
 			_WRTGATE_LAST_ERR="unknown profile: $_prof (expected mobile or standard)"

@@ -11,6 +11,8 @@ PASSWORD_MODE="keep"   # keep|prompt|random
 TUNNEL_PASS=""
 LUCI_PORT=8088
 SSH_FWD_PORT=2222
+ADD_SSH_PORT=""
+TCP_MSS=1200
 ALLOW_FROM=""
 FIREWALL_MODE="auto"   # auto|ufw|firewalld|iptables|nftables|none
 FAIL2BAN_MODE="skip"   # skip|show|ignore=...
@@ -28,6 +30,9 @@ BACKUP_ROOT="/var/backups/wrtgate-vps"
 LOG_FILE="/var/log/wrtgate-vps-setup.log"
 REAPER_BIN="/usr/local/sbin/wrtgate-reaper"
 REAPER_UNIT="/etc/systemd/system/wrtgate-reaper.service"
+MSS_BIN="/usr/local/sbin/wrtgate-mss"
+MSS_UNIT="/etc/systemd/system/wrtgate-mss.service"
+SYSCTL_DROPIN="/etc/sysctl.d/99-wrtgate.conf"
 
 usage() {
 	cat << 'EOF'
@@ -40,6 +45,8 @@ Usage: setup-vps.sh [options]
   --password-random              Generate a random password
   --luci-port <port>             Remote LuCI forwarded port (default: 8088)
   --ssh-fwd-port <port>          Remote SSH forwarded port (default: 2222)
+  --add-ssh-port <port>          Add an extra sshd listen port (e.g. 443) to bypass carrier DPI
+  --tcp-mss <0|536..1460>        Clamp TCP MSS for tunnel/forwarded ports (default: 1200, 0=off)
   --allow-from <CIDR[,CIDR...]>  Restrict source IPs allowed to access forwarded ports
   --firewall <mode>              auto|ufw|firewalld|iptables|nftables|none
   --fail2ban <mode>              skip|show|ignore=<IP,...>
@@ -61,6 +68,8 @@ while [[ $# -gt 0 ]]; do
 		--password-random) PASSWORD_MODE="random"; FORWARD_ARGS+=("$1") ;;
 		--luci-port)       shift; LUCI_PORT="${1:-8088}"; FORWARD_ARGS+=("--luci-port" "$LUCI_PORT") ;;
 		--ssh-fwd-port)    shift; SSH_FWD_PORT="${1:-2222}"; FORWARD_ARGS+=("--ssh-fwd-port" "$SSH_FWD_PORT") ;;
+		--add-ssh-port)    shift; ADD_SSH_PORT="${1:-}"; FORWARD_ARGS+=("--add-ssh-port" "$ADD_SSH_PORT") ;;
+		--tcp-mss)         shift; TCP_MSS="${1:-1200}"; FORWARD_ARGS+=("--tcp-mss" "$TCP_MSS") ;;
 		--allow-from)      shift; ALLOW_FROM="${1:-}"; FORWARD_ARGS+=("--allow-from" "$ALLOW_FROM") ;;
 		--firewall)        shift; FIREWALL_MODE="${1:-auto}"; FORWARD_ARGS+=("--firewall" "$FIREWALL_MODE") ;;
 		--fail2ban)        shift; FAIL2BAN_MODE="${1:-skip}"; FORWARD_ARGS+=("--fail2ban" "$FAIL2BAN_MODE") ;;
@@ -269,6 +278,11 @@ do_status() {
 		echo "--- Stale session reaper ---"
 		systemctl is-active wrtgate-reaper.service 2>/dev/null || true
 	fi
+	if [[ -f "$MSS_UNIT" || -f "$SYSCTL_DROPIN" ]]; then
+		echo "--- Mobile TCP MSS / MTU probing ---"
+		[[ -f "$SYSCTL_DROPIN" ]] && sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null | sed 's/^/tcp_mtu_probing=/' || true
+		[[ -f "$MSS_UNIT" ]] && systemctl is-active wrtgate-mss.service 2>/dev/null || true
+	fi
 	local fw
 	fw="$(detect_firewall)"
 	echo "Firewall: $fw"
@@ -291,6 +305,12 @@ do_uninstall() {
 	if [[ -f "$REAPER_UNIT" || -f "$REAPER_BIN" ]]; then
 		run_cmd systemctl disable --now wrtgate-reaper.service 2>/dev/null || true
 		run_cmd rm -f "$REAPER_UNIT" "$REAPER_BIN"
+		run_cmd systemctl daemon-reload 2>/dev/null || true
+	fi
+	if [[ -f "$MSS_UNIT" || -f "$MSS_BIN" || -f "$SYSCTL_DROPIN" ]]; then
+		run_cmd systemctl disable --now wrtgate-mss.service 2>/dev/null || true
+		[[ -x "$MSS_BIN" ]] && run_cmd "$MSS_BIN" stop || true
+		run_cmd rm -f "$MSS_UNIT" "$MSS_BIN" "$SYSCTL_DROPIN"
 		run_cmd systemctl daemon-reload 2>/dev/null || true
 	fi
 	if [[ -f "$SSHD_DROPIN" ]]; then
@@ -404,6 +424,13 @@ fi
 validate_port "$LUCI_PORT" || { echo "Invalid LUCI_PORT: $LUCI_PORT" >&2; exit 1; }
 validate_port "$SSH_FWD_PORT" || { echo "Invalid SSH_FWD_PORT: $SSH_FWD_PORT" >&2; exit 1; }
 [[ "$LUCI_PORT" -ne "$SSH_FWD_PORT" ]] || { echo "LUCI_PORT and SSH_FWD_PORT must differ" >&2; exit 1; }
+if [[ -n "$ADD_SSH_PORT" ]]; then
+	validate_port "$ADD_SSH_PORT" || { echo "Invalid ADD_SSH_PORT: $ADD_SSH_PORT" >&2; exit 1; }
+fi
+if ! [[ "$TCP_MSS" =~ ^[0-9]+$ ]] || { [[ "$TCP_MSS" -ne 0 ]] && { [[ "$TCP_MSS" -lt 536 ]] || [[ "$TCP_MSS" -gt 1460 ]]; }; }; then
+	echo "Invalid TCP_MSS: $TCP_MSS (expected 0 or 536..1460)" >&2
+	exit 1
+fi
 
 if [[ "$PASSWORD_MODE" == "random" ]]; then
 	TUNNEL_PASS="$(tr -dc 'A-Za-z0-9!@#%_' </dev/urandom | head -c 20 || true)"
@@ -440,8 +467,18 @@ fi
 
 # Build sshd Match block
 build_match_block() {
+	echo "# BEGIN wrtgate"
+	if [[ -n "$ADD_SSH_PORT" ]]; then
+		local _seen=""
+		for _p in $SSHD_PORTS "$ADD_SSH_PORT"; do
+			case " $_seen " in
+				*" $_p "*) continue ;;
+			esac
+			echo "Port ${_p}"
+			_seen="$_seen $_p"
+		done
+	fi
 	cat << EOF
-# BEGIN wrtgate
 Match User ${TUNNEL_USER}
     GatewayPorts clientspecified
     AllowTcpForwarding remote
@@ -540,6 +577,124 @@ UNIT
 }
 
 install_reaper
+
+# Mobile TCP MSS clamping & PMTUD probing.
+# Prevents oversized TCP segments (>1200B) from being silently dropped on LTE/4G/CGNAT links.
+install_tcp_mss() {
+	if [[ "$TCP_MSS" -eq 0 ]]; then
+		if [[ -f "$MSS_UNIT" || -f "$MSS_BIN" || -f "$SYSCTL_DROPIN" ]]; then
+			run_cmd systemctl disable --now wrtgate-mss.service 2>/dev/null || true
+			[[ -x "$MSS_BIN" ]] && run_cmd "$MSS_BIN" stop || true
+			run_cmd rm -f "$MSS_UNIT" "$MSS_BIN" "$SYSCTL_DROPIN"
+			run_cmd systemctl daemon-reload 2>/dev/null || true
+		fi
+		return 0
+	fi
+
+	local _all_ports=""
+	for _p in $SSHD_PORTS $ADD_SSH_PORT "$LUCI_PORT" "$SSH_FWD_PORT"; do
+		[[ -n "$_p" ]] || continue
+		case " $_all_ports " in
+			*" $_p "*) continue ;;
+		esac
+		_all_ports="${_all_ports:+${_all_ports},}${_p}"
+	done
+
+	if [[ "$DRY_RUN" -eq 1 ]]; then
+		echo "[dry-run] write $SYSCTL_DROPIN (tcp_mtu_probing=1) and install $MSS_BIN ($TCP_MSS for ports $_all_ports)"
+		return 0
+	fi
+
+	mkdir -p /etc/sysctl.d
+	cat > "$SYSCTL_DROPIN" << 'SYSCTL'
+# WrtGate mobile link resilience: recover from LTE/CGNAT PMTUD blackholes
+net.ipv4.tcp_mtu_probing = 1
+SYSCTL
+	sysctl -q -p "$SYSCTL_DROPIN" 2>/dev/null || true
+
+	cat > "$MSS_BIN" << 'MSSSCRIPT'
+#!/bin/sh
+# Usage: wrtgate-mss start|stop <mss> <comma-separated-ports>
+ACTION="${1:-start}"
+MSS="${2:-1200}"
+PORTS="${3:-22,2222,8088}"
+
+cleanup() {
+	if command -v nft >/dev/null 2>&1; then
+		nft delete table inet wrtgate_mss 2>/dev/null || true
+	fi
+	if command -v iptables >/dev/null 2>&1; then
+		iptables -t mangle -D OUTPUT -j WRTGATE_MSS 2>/dev/null || true
+		iptables -t mangle -F WRTGATE_MSS 2>/dev/null || true
+		iptables -t mangle -X WRTGATE_MSS 2>/dev/null || true
+	fi
+}
+
+case "$ACTION" in
+	stop)
+		cleanup
+		exit 0
+		;;
+	start)
+		cleanup
+		if command -v nft >/dev/null 2>&1; then
+			if nft -f - <<EOF 2>/dev/null
+table inet wrtgate_mss {
+	chain output {
+		type filter hook output priority mangle; policy accept;
+		tcp sport { ${PORTS} } tcp flags syn / syn,rst tcp option maxseg size set ${MSS}
+	}
+}
+EOF
+			then
+				exit 0
+			fi
+		fi
+		if command -v iptables >/dev/null 2>&1; then
+			iptables -t mangle -N WRTGATE_MSS 2>/dev/null || iptables -t mangle -F WRTGATE_MSS
+			OLD_IFS="$IFS"
+			IFS=','
+			for p in $PORTS; do
+				[ -n "$p" ] || continue
+				iptables -t mangle -A WRTGATE_MSS -p tcp --sport "$p" --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$MSS" 2>/dev/null || true
+			done
+			IFS="$OLD_IFS"
+			iptables -t mangle -C OUTPUT -j WRTGATE_MSS 2>/dev/null || iptables -t mangle -I OUTPUT 1 -j WRTGATE_MSS
+		fi
+		;;
+esac
+MSSSCRIPT
+	chmod 755 "$MSS_BIN"
+
+	if command -v systemctl >/dev/null 2>&1; then
+		cat > "$MSS_UNIT" << UNIT
+[Unit]
+Description=WrtGate TCP MSS clamping for mobile tunnel links
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=${MSS_BIN} start ${TCP_MSS} ${_all_ports}
+ExecStop=${MSS_BIN} stop
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+		systemctl daemon-reload
+		systemctl enable wrtgate-mss.service
+		systemctl restart wrtgate-mss.service
+	else
+		"$MSS_BIN" start "$TCP_MSS" "$_all_ports"
+	fi
+}
+
+install_tcp_mss
+
+# Include extra sshd port in firewall rules if requested
+if [[ -n "$ADD_SSH_PORT" ]]; then
+	SSHD_PORTS="${SSHD_PORTS} ${ADD_SSH_PORT}"
+fi
 
 # Firewall setup: ALWAYS ensure sshd port is allowed FIRST
 apply_firewall() {

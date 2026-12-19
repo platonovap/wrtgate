@@ -65,7 +65,10 @@ var CONNECTION_PROFILES = {
 		backoff_min: '5',
 		backoff_max: '60',
 		stable_after: '60',
-		ipqos_none: '1'
+		ipqos_none: '1',
+		tcp_keepalive: '0',
+		tcp_mss: '1200',
+		socks_fallback: '0'
 	},
 	standard: {
 		keepalive_interval: '15',
@@ -74,7 +77,10 @@ var CONNECTION_PROFILES = {
 		backoff_min: '15',
 		backoff_max: '300',
 		stable_after: '60',
-		ipqos_none: '0'
+		ipqos_none: '0',
+		tcp_keepalive: '1',
+		tcp_mss: '0',
+		socks_fallback: '0'
 	}
 };
 
@@ -447,6 +453,36 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 		o.onchange = markCustomProfile;
+
+		o = s.taboption('advanced', form.Flag, 'tcp_keepalive', this.t('field.tcp_keepalive'), this.t('help.tcp_keepalive'));
+		o.default = '0';
+		o.rmempty = false;
+		o.onchange = markCustomProfile;
+
+		o = s.taboption('advanced', form.Value, 'tcp_mss', this.t('field.tcp_mss'), this.t('help.tcp_mss'));
+		o.default = '1200';
+		o.rmempty = false;
+		o.validate = function(section_id, value) {
+			if (!/^\d+$/.test(value))
+				return self.t('err.E_CONFIG');
+			var n = parseInt(value, 10);
+			return (n === 0 || (n >= 536 && n <= 1460)) ? true : self.t('err.E_CONFIG');
+		};
+		o.onchange = markCustomProfile;
+
+		o = s.taboption('advanced', form.Flag, 'socks_fallback', this.t('field.socks_fallback'), this.t('help.socks_fallback'));
+		o.default = '0';
+		o.rmempty = false;
+		o.onchange = markCustomProfile;
+
+		o = s.taboption('advanced', form.Value, 'bind_interface', this.t('field.bind_interface'), this.t('help.bind_interface'));
+		o.rmempty = true;
+		o.placeholder = 'wwan0';
+		o.validate = function(section_id, value) {
+			if (!value)
+				return true;
+			return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$/.test(value) ? true : self.t('err.E_CONFIG');
+		};
 
 		o = s.taboption('advanced', form.Value, 'log_max_kb', this.t('field.log_max_kb'), this.t('help.log_max_kb'));
 		o.datatype = 'range(16,1024)';
