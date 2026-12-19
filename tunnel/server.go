@@ -224,7 +224,15 @@ func (s *tunnelServer) handleForwardedConn(remoteAddr string, clientConn net.Con
 }
 
 func (s *tunnelServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != s.cfg.Path || !s.checkToken(r) {
+	reqPath := strings.TrimRight(r.URL.Path, "/")
+	cfgPath := strings.TrimRight(s.cfg.Path, "/")
+	if reqPath != cfgPath {
+		log.Printf("rejected request from %s: path mismatch (got=%q, want=%q)", r.RemoteAddr, r.URL.Path, s.cfg.Path)
+		http.NotFound(w, r)
+		return
+	}
+	if !s.checkToken(r) {
+		log.Printf("rejected request from %s: invalid auth token", r.RemoteAddr)
 		http.NotFound(w, r)
 		return
 	}

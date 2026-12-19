@@ -386,10 +386,34 @@ while [ "$STOP_REQ" -eq 0 ]; do
 
 	case "$_code" in
 		E_AUTH)
-			_set_state "auth_failed" "E_AUTH" "$_attempt" "0" ""
-			log_msg ERROR "Authentication failed; stopping retries until configuration changes"
-			isleep_forever
-			_attempt=0
+			if [ "$CFG_transport" = "wss" ] && [ "$_eff_transport" = "wss" ] && [ "$CFG_ws_fallback_ssh" = "1" ] && [ -n "$CFG_vps_host" ]; then
+				_transport_fails=$((_transport_fails + 1))
+				if [ "$_transport_fails" -ge 3 ]; then
+					log_msg WARN "WSS auth/path failed ${_transport_fails} times; temporarily falling back to SSH"
+					_eff_transport="ssh"
+					_transport_fails=0
+				fi
+				_attempt=$((_attempt + 1))
+				_delay="$(_calc_backoff "$_attempt")"
+				_retry_at=$(($(uptime_s) + _delay))
+				_set_state "waiting" "E_AUTH" "$_attempt" "$_retry_at" ""
+				log_msg INFO "Retrying in ${_delay}s (attempt #${_attempt})"
+				isleep "$_delay"
+				if [ "$RELOAD" -eq 1 ] || [ "$RETRY_NOW" -eq 1 ]; then
+					_attempt=0
+					if [ "$RELOAD" -eq 1 ]; then
+						_eff_socks=""
+						_route_fails=0
+						_eff_transport=""
+						_transport_fails=0
+					fi
+				fi
+			else
+				_set_state "auth_failed" "E_AUTH" "$_attempt" "0" ""
+				log_msg ERROR "Authentication failed; stopping retries until configuration changes"
+				isleep_forever
+				_attempt=0
+			fi
 			;;
 		E_HOSTKEY)
 			_set_state "hostkey_changed" "E_HOSTKEY" "$_attempt" "0" ""
