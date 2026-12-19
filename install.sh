@@ -374,14 +374,15 @@ resolve_release_version() {
 		if download_file "${GITHUB_MIRROR%/}/${REPO}/releases/latest" "$_rv_tmp"; then
 			extract_ver_from_file "$_rv_tmp" && return 0
 		fi
+		# Mirror is configured (GitHub is likely blocked); avoid hanging on direct github.com
+		printf '%s' "$WRTGATE_DEFAULT_VERSION"
+		return 0
 	fi
 	if download_file "https://github.com/${REPO}/releases/latest" "$_rv_tmp"; then
 		extract_ver_from_file "$_rv_tmp" && return 0
 	fi
-	if [ -z "$GITHUB_MIRROR" ]; then
-		if download_file "https://api.github.com/repos/${REPO}/releases/latest" "$_rv_tmp"; then
-			extract_ver_from_file "$_rv_tmp" && return 0
-		fi
+	if download_file "https://api.github.com/repos/${REPO}/releases/latest" "$_rv_tmp"; then
+		extract_ver_from_file "$_rv_tmp" && return 0
 	fi
 	printf '%s' "$WRTGATE_DEFAULT_VERSION"
 	return 0
@@ -548,11 +549,20 @@ do_install() {
 			exit 1
 		fi
 	else
-		_asset="wrtgate-bundle-apk.tar.gz"
-		_bundle_path="$_workdir/$_asset"
-		msg step_dl "$_asset"
-		download_asset "$_asset" "$_bundle_path" || { msg err_dl "$_asset"; exit 1; }
-		tar -xzf "$_bundle_path" -C "$_workdir" || { msg err_nopkg; exit 1; }
+		_rel_ver="$(resolve_release_version "$_workdir/latest.html")"
+		_apk_core="wrtgate-${_rel_ver}-r1.apk"
+		_apk_luci="luci-app-wrtgate-${_rel_ver}-r1.apk"
+		msg step_dl "$_apk_core"
+		if download_asset "$_apk_core" "$_workdir/$_apk_core" "$_rel_ver"; then
+			msg step_dl "$_apk_luci"
+			if ! download_asset "$_apk_luci" "$_workdir/$_apk_luci" "$_rel_ver"; then
+				msg err_dl "$_apk_luci"
+				exit 1
+			fi
+		else
+			msg err_dl "$_apk_core"
+			exit 1
+		fi
 	fi
 
 	msg step_inst

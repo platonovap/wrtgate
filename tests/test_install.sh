@@ -148,7 +148,52 @@ assert_ok "downloaded luci-app-wrtgate_1.0.3-r1_all.ipk" grep -q "/releases/down
 assert_ok "did not download wrtgate-bundle-ipk.tar.gz" sh -c "! grep -q 'wrtgate-bundle-ipk.tar.gz' '$MOCK_STATE/dl.log'"
 assert_ok "opkg installed downloaded wrtgate .ipk" grep -q "install .*wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
 assert_ok "opkg installed downloaded luci .ipk" grep -q "install .*luci-app-wrtgate_1.0.3-r1_all.ipk" "$MOCK_STATE/opkg.log"
-rm -f "$MOCK_BIN/uclient-fetch"
+
+# 2c-apk. Online install on OpenWrt 25 (apk) via mirror downloads .apk directly (not wrtgate-bundle-apk.tar.gz)
+cat << EOF > "$MOCK_BIN/apk"
+#!/bin/sh
+printf '%s\n' "\$*" >> "$MOCK_STATE/apk.log"
+case "\$1" in
+	info) exit 1 ;;
+	*) exit 0 ;;
+esac
+EOF
+chmod +x "$MOCK_BIN/apk"
+cat << EOF > "$MOCK_BIN/uclient-fetch"
+#!/bin/sh
+_out=""
+_url=""
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+		-O) shift; _out="\$1" ;;
+		-q|-T) [ "\$1" = "-T" ] && shift ;;
+		http*) _url="\$1" ;;
+	esac
+	shift
+done
+printf '%s\n' "\$_url" >> "$MOCK_STATE/dl_apk.log"
+case "\$_url" in
+	https://mirror.example/https://github.com/*/releases/latest)
+		printf '<a href="/platonovap/wrtgate/releases/tag/v1.0.4">v1.0.4</a>\n' > "\$_out"
+		;;
+	https://mirror.example/https://github.com/*.apk)
+		printf 'fake downloaded apk\n' > "\$_out"
+		;;
+	*)
+		exit 1
+		;;
+esac
+EOF
+chmod +x "$MOCK_BIN/uclient-fetch"
+: > "$MOCK_STATE/apk.log"
+: > "$MOCK_STATE/dl_apk.log"
+assert_ok "online apk install via mirror" sh "$INSTALL_SH" install --mirror "https://mirror.example/https://github.com" --no-update --no-deps --no-migrate --yes --no-start --lang en >/dev/null 2>&1
+assert_ok "downloaded wrtgate-1.0.4-r1.apk via mirror" grep -q "^https://mirror.example/https://github.com/platonovap/wrtgate/releases/download/v1.0.4/wrtgate-1.0.4-r1.apk$" "$MOCK_STATE/dl_apk.log"
+assert_ok "downloaded luci-app-wrtgate-1.0.4-r1.apk via mirror" grep -q "^https://mirror.example/https://github.com/platonovap/wrtgate/releases/download/v1.0.4/luci-app-wrtgate-1.0.4-r1.apk$" "$MOCK_STATE/dl_apk.log"
+assert_ok "did not download wrtgate-bundle-apk.tar.gz" sh -c "! grep -q 'wrtgate-bundle-apk.tar.gz' '$MOCK_STATE/dl_apk.log'"
+assert_ok "apk installed wrtgate .apk" grep -q "add .*wrtgate-1.0.4-r1.apk" "$MOCK_STATE/apk.log"
+assert_ok "apk installed luci .apk" grep -q "add .*luci-app-wrtgate-1.0.4-r1.apk" "$MOCK_STATE/apk.log"
+rm -f "$MOCK_BIN/apk" "$MOCK_BIN/uclient-fetch"
 
 # 2d. Remote mobile parameters passed to install.sh
 assert_ok "install with mobile params" sh "$INSTALL_SH" install --local "$IPK_DIR/wrtgate_1.0.3-r1_all.ipk" \
